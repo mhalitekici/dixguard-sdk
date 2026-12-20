@@ -17,6 +17,13 @@ POST /v2/spans accepts {"protocol_version":2,"spans":[...]}. Each completed span
 
 Each authenticated project and (trace_id, span_id) identifies one immutable span. Identical validated payloads acknowledge idempotently; reuse with different values is a conflict. Parent and execution references can arrive late or be absent permanently. Parent references resolve only in the same project and trace. Runtime IDs can appear in spans before the first heartbeat. Span telemetry contains allowlisted metadata; the SDK takes no prompt, input, response, or exception message. The SDK supports explicit propagation of version 00 traceparent across trusted application boundaries.
 
+A batch that creates or extends a cyclic parent chain is rejected atomically with
+409. Self-parenting remains a schema error (422). New spans may reference a
+missing parent. An identical retry is acknowledged without modifying history.
+An ancestry check reads at most 8,193 distinct persisted ancestors, returning
+413 when more than 8,192 are needed. The limit applies across the batch and can
+also affect a single span with a very deep chain. Historical records are preserved.
+
 Protocol 1 registration and events keep their existing payloads and idempotency. Protocol 2 batches are atomic; a successful 204 acknowledges every span. Validation errors are 422, mismatched immutable identities are 409, unknown project-owned agents are 404, revoked or expired credentials are 401, and size violations are 413. Senders can retry transient transport errors, HTTP 408, 429, 500, 502, 503 and 504 with bounded backoff. The default body limit is 1 MiB and the default batch limit is 256 items. New incompatible schemas require a new protocol version or independently negotiated capability.
 
 A heartbeat reflects SDK runtime connectivity. Execution outcome measures callable behavior. Application health requires separate evidence. Declared dependencies and observed parent spans are independent. Delivery is best effort, and a lost acknowledgement can leave commitment unknown. An abrupt exit can lose unflushed in-memory data.

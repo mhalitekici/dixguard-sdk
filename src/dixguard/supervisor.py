@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import httpx
 
-from .client import Client
+from .client import Client, SharedTransport
 from .config import Config
 from .exceptions import ConfigurationError, RegistrationError, SupervisorClosedError
 from .execution import ExecutionContext
@@ -84,7 +84,10 @@ class Supervisor:
         self._closed = False
         self._shutdown_timeout = config.shutdown_timeout
         self._context = ExecutionContext()
-        self._client = Client(config, transport)
+        shared_transport = SharedTransport(transport) if transport is not None else None
+        self._client = Client(config, shared_transport)
+        heartbeat_client = None
+        telemetry = None
         try:
             self._project_id, connection = self._client.connection()
             offered = connection.get("capabilities")
@@ -108,14 +111,13 @@ class Supervisor:
             batch_limit = connection.get("event_batch_limit")
             if type(batch_limit) is int and batch_limit > 0:
                 config = replace(config, batch_size=min(config.batch_size, batch_limit))
-            self._telemetry = Telemetry(self._client, config)
-            self._heartbeat = None
-            if heartbeat_enabled and heartbeat_interval is not None:
+            if heartbeat_enabled:
                 heartbeat_client = Client(
-                    replace(config, timeout=min(config.timeout, 2.0)),
-                    transport,
-                    borrow_transport=True,
+                    replace(config, timeout=min(config.timeout, 2.0)), shared_transport
                 )
+            telemetry = Telemetry(self._client, config)
+            self._heartbeat = None
+            if heartbeat_client is not None and heartbeat_interval is not None:
                 self._heartbeat = Heartbeats(
                     heartbeat_client,
                     heartbeat_interval,
@@ -126,8 +128,14 @@ class Supervisor:
                     environment,
                 )
         except BaseException:
-            self._client.close()
+            if telemetry is not None:
+                telemetry.start_shutdown()
+            else:
+                self._client.close()
+            if heartbeat_client is not None:
+                heartbeat_client.close()
             raise
+        self._telemetry = telemetry
         self._tracer = Tracer(self._runtime_id, self._emit_span)
         instrumentation = Instrumentation(
             self._telemetry.emit,
@@ -269,7 +277,10 @@ class Supervisor:
         return self._telemetry.flush(wait_timeout(timeout, self._shutdown_timeout))
 
     def close(self, timeout: float | None = None) -> bool:
-        """Stop accepting events and return whether the worker shut down in time."""
+        """Return whether local workers stopped before the timeout.
+
+        Check `heartbeat_stats.stop_acknowledged` separately for the server receipt.
+        """
         budget = wait_timeout(timeout, self._shutdown_timeout)
         with self._control:
             self._closed = True

@@ -150,7 +150,9 @@ The [company example](examples/advanced/README.md) runs without paid services.
   unknown to the SDK.
 - `flush(timeout=...)` waits for events already accepted to settle as
   delivered or undelivered. `close(timeout=...)` stops acceptance and waits
-  for the worker and its HTTP client to close. Both return `False` on a wait
+  for its background workers and HTTP clients to close. An injected HTTP
+  transport stays open until both clients have finished using it. Both calls
+  return `False` on a wait
   timeout and use `shutdown_timeout` (default five seconds) when omitted.
   Close waits for any in-progress connection check or registration before
   starting its worker wait. A timed-out close leaves the background drain
@@ -161,6 +163,10 @@ The [company example](examples/advanced/README.md) runs without paid services.
   inspect `accepted` (queued), `delivered` (acknowledged), `dropped`, `undelivered`, and `pending`.
   A successful flush or close reports completion of the wait. Check loss
   counters separately for delivery outcomes.
+- `heartbeat_stats.stop_acknowledged` records a terminal heartbeat that
+  received the protocol's HTTP 204 response. A shutdown timeout leaves the
+  workers to finish in the background while the process lives. Repeated calls
+  to `close()` wait for that same shutdown.
 
 ## Privacy
 

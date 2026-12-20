@@ -2,6 +2,7 @@
 
 import json
 from contextlib import suppress
+from threading import Lock
 from typing import Any
 
 import httpx
@@ -28,22 +29,36 @@ class DeliveryError(Exception):
         self.status = status
 
 
-class _BorrowedTransport(httpx.BaseTransport):
+class SharedTransport(httpx.BaseTransport):
+    """Keep an injected transport alive until all HTTP clients close."""
+
     def __init__(self, transport: httpx.BaseTransport) -> None:
         self._transport = transport
+        self._lock = Lock()
+        self._clients = 0
+
+    def acquire(self) -> "SharedTransport":
+        # All clients are acquired during construction, before either worker starts.
+        with self._lock:
+            self._clients += 1
+        return self
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         return self._transport.handle_request(request)
 
+    def close(self) -> None:
+        # HTTPX releases its transport once per client. Do not hold the lock
+        # while executing a user-supplied close implementation.
+        with self._lock:
+            self._clients -= 1
+            last_client = self._clients == 0
+        if last_client:
+            self._transport.close()
+
 
 class Client:
-    def __init__(
-        self,
-        config: Config,
-        transport: httpx.BaseTransport | None,
-        *,
-        borrow_transport: bool = False,
-    ) -> None:
+    def __init__(self, config: Config, transport: SharedTransport | None) -> None:
+        lease = transport.acquire() if transport is not None else None
         try:
             self._http = httpx.Client(
                 base_url=config.base_url,
@@ -51,15 +66,15 @@ class Client:
                 timeout=config.timeout,
                 follow_redirects=False,
                 trust_env=False,
-                transport=_BorrowedTransport(transport)
-                if transport and borrow_transport
-                else transport,
+                transport=lease,
             )
-        except httpx.InvalidURL:
-            pass
-        else:
-            return
-        raise ConfigurationError("Invalid DixGuard base URL.")
+        except BaseException as error:
+            if lease is not None:
+                with suppress(Exception):
+                    lease.close()
+            if isinstance(error, httpx.InvalidURL):
+                raise ConfigurationError("Invalid DixGuard base URL.") from None
+            raise
 
     def validate_connection(self) -> str:
         return self.connection()[0]
@@ -112,9 +127,11 @@ class Client:
             self._send("/v1/events", {"events": payload})
 
     def heartbeat(self, data: dict[str, object]) -> None:
-        self._send("/v2/heartbeats", data)
+        self._send("/v2/heartbeats", data, expected_status=204)
 
-    def _send(self, path: str, data: dict[str, object]) -> None:
+    def _send(
+        self, path: str, data: dict[str, object], *, expected_status: int | None = None
+    ) -> None:
         status = None
         try:
             response = self._post(path, data)
@@ -123,9 +140,9 @@ class Client:
         except httpx.RequestError:
             retryable = False
         else:
-            if response.is_success:
-                return
             status = response.status_code
+            if response.is_success and (expected_status is None or status == expected_status):
+                return
             retryable = status in _RETRYABLE_STATUSES
         raise DeliveryError(retryable, status)
 

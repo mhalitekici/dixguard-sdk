@@ -8,6 +8,8 @@
 - Propagate traces between cooperating processes using version 00 traceparent.
 - Account for unsupported explicit spans and split batches rejected by size limits.
 - Add a runnable company integration example with simulated provider metadata.
+- Keep injected HTTP transports open until telemetry and heartbeat shutdown finish.
+- Confirm runtime stop only after the backend returns the heartbeat acknowledgement.
 
 ## 0.1.1
 
