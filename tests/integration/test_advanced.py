@@ -21,6 +21,7 @@ class Backend:
         self.heartbeat_rejected = Event()
         self.agent_id = str(uuid4())
         self.legacy = False
+        self.diagnostics = False
         self.span_limit = 100
 
     def request(self, request: httpx.Request) -> httpx.Response:
@@ -38,6 +39,8 @@ class Backend:
                     heartbeat_stale_seconds=3,
                     heartbeat_offline_seconds=4,
                 )
+            if self.diagnostics and request.headers.get("x-dixguard-diagnostics") == "1":
+                result["capabilities"].append("failure_details")
             return httpx.Response(200, json=result)
         if path == "/v1/agents":
             return httpx.Response(200, json={"agent_id": self.agent_id})

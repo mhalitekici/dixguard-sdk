@@ -92,7 +92,9 @@ class Supervisor:
             self._project_id, connection = self._client.connection()
             offered = connection.get("capabilities")
             self._capabilities = (
-                frozenset(name for name in ("spans", "heartbeat") if name in offered)
+                frozenset(
+                    name for name in ("spans", "heartbeat", "failure_details") if name in offered
+                )
                 if connection.get("protocol_version") == 2 and isinstance(offered, list)
                 else frozenset()
             )
@@ -136,7 +138,11 @@ class Supervisor:
                 heartbeat_client.close()
             raise
         self._telemetry = telemetry
-        self._tracer = Tracer(self._runtime_id, self._emit_span)
+        self._tracer = Tracer(
+            self._runtime_id,
+            self._emit_span,
+            failure_details="failure_details" in self._capabilities,
+        )
         instrumentation = Instrumentation(
             self._telemetry.emit,
             self._context,

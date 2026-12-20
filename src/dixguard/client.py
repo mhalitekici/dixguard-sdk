@@ -81,7 +81,10 @@ class Client:
 
     def connection(self) -> tuple[str, dict[str, Any]]:
         try:
-            response = self._http.get("/v1/connection", headers={"X-DixGuard-Protocol": "2"})
+            response = self._http.get(
+                "/v1/connection",
+                headers={"X-DixGuard-Protocol": "2", "X-DixGuard-Diagnostics": "1"},
+            )
         except httpx.TimeoutException:
             message = "DixGuard connection validation timed out."
         except httpx.RequestError:

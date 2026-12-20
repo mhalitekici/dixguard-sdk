@@ -18,7 +18,7 @@ def main() -> None:
     parser.add_argument("--heartbeat-interval", type=float, default=15)
     options = parser.parse_args()
     with Supervisor(heartbeat_interval=options.heartbeat_interval, environment="demo") as sdk:
-        if sdk.capabilities != {"heartbeat", "spans"}:
+        if not {"heartbeat", "spans"} <= sdk.capabilities:
             raise RuntimeError("The advanced demo needs a protocol 2 backend")
         report = instrument(sdk)
         traces: list[str] = []

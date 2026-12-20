@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Negotiate bounded diagnostic span fields with Phase 3 platforms.
+- Report optional HTTP status, failure origin, validation and retry hints, and actual retry counts.
+- Preserve existing telemetry payloads when optional diagnostics are unavailable.
+
 ## 0.2.0
 
 - Negotiate protocol 2 capabilities while preserving registration and execution reporting.

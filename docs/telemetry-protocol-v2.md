@@ -27,3 +27,14 @@ also affect a single span with a very deep chain. Historical records are preserv
 Protocol 1 registration and events keep their existing payloads and idempotency. Protocol 2 batches are atomic; a successful 204 acknowledges every span. Validation errors are 422, mismatched immutable identities are 409, unknown project-owned agents are 404, revoked or expired credentials are 401, and size violations are 413. Senders can retry transient transport errors, HTTP 408, 429, 500, 502, 503 and 504 with bounded backoff. The default body limit is 1 MiB and the default batch limit is 256 items. New incompatible schemas require a new protocol version or independently negotiated capability.
 
 A heartbeat reflects SDK runtime connectivity. Execution outcome measures callable behavior. Application health requires separate evidence. Declared dependencies and observed parent spans are independent. Delivery is best effort, and a lost acknowledgement can leave commitment unknown. An abrupt exit can lose unflushed in-memory data.
+
+
+## Phase 3 optional diagnostic fields
+
+A capable client also sends `X-DixGuard-Diagnostics: 1` on connection. When
+the backend advertises `failure_details`, failed tool and LLM spans may carry
+`failure` containing optional `http_status` (400–599), `origin` (`provider`,
+`tool`, or `application`), `retryable` (boolean), and `validation_failed`
+(boolean). Either successful or failed tool and LLM spans may include the
+actual `retry_count` (0–32). An absent retry count means unavailable. Older
+clients and servers keep the existing protocol 1 and protocol 2 shapes.

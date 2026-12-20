@@ -207,3 +207,14 @@ future work.
 ## License
 
 Copyright 2026 Mehmet Halit Ekici. [MIT license](LICENSE)
+
+## Optional Phase 3 diagnosis
+
+The Phase 3 branch can negotiate the `failure_details` capability with the
+platform. Inside an explicit `sdk.llm()` or `sdk.tool()` block, call
+`span.set_failure_details(http_status=429, origin="provider", retryable=True)`
+with observed data before raising the original exception. Call
+`span.set_retry_count(count)` only when the count is observed. These methods
+return `False` for invalid input or an older server. Failure evidence is emitted
+only when the span has failed. HTTP responses, prompts, tool bodies and
+exception messages are outside the diagnostic metadata.

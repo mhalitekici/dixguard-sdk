@@ -74,8 +74,54 @@ class Span:
     """Record caller-supplied result metadata inside an instrumentation block."""
 
     _kind: str
+    _failure_details: bool = False
+    _failure: dict[str, object] | None = field(default=None, init=False)
     _attributes: dict[str, object] = field(default_factory=dict, init=False)
     _error_code: str | None = field(default=None, init=False)
+
+    def set_failure_details(
+        self,
+        *,
+        http_status: int | None = None,
+        origin: str | None = None,
+        retryable: bool | None = None,
+        validation_failed: bool = False,
+    ) -> bool:
+        """Attach allowlisted evidence if negotiated. Invalid or unsupported hints return False."""
+        if (
+            not self._failure_details
+            or self._kind not in ("llm", "tool")
+            or (
+                http_status is not None
+                and (type(http_status) is not int or not 400 <= http_status <= 599)
+            )
+            or (
+                origin is not None
+                and (type(origin) is not str or origin not in ("provider", "tool", "application"))
+            )
+            or (retryable is not None and type(retryable) is not bool)
+            or type(validation_failed) is not bool
+        ):
+            return False
+        self._failure = dict(
+            http_status=http_status,
+            origin=origin,
+            retryable=retryable,
+            validation_failed=validation_failed,
+        )
+        return True
+
+    def set_retry_count(self, count: int) -> bool:
+        """Record actual retries on this operation, including zero when known."""
+        if (
+            not self._failure_details
+            or self._kind not in ("llm", "tool")
+            or type(count) is not int
+            or not 0 <= count <= 32
+        ):
+            return False
+        self._attributes["retry_count"] = count
+        return True
 
     def set_error_code(self, code: str) -> None:
         self._error_code = label(code)
@@ -129,9 +175,12 @@ class _Active:
 
 
 class Tracer:
-    def __init__(self, runtime_id: str, emit: Callable[[SpanEvent], None]) -> None:
+    def __init__(
+        self, runtime_id: str, emit: Callable[[SpanEvent], None], *, failure_details: bool = False
+    ) -> None:
         self._runtime_id = runtime_id
         self._emit = emit
+        self._failure_details = failure_details
         self._active: ContextVar[_Active | None] = ContextVar("dixguard_active_span", default=None)
 
     @property
@@ -170,7 +219,7 @@ class Tracer:
             execution_id or (parent.execution_id if parent else None),
         )
         token = self._active.set(active)
-        span = Span(kind)
+        span = Span(kind, self._failure_details)
         start = perf_counter_ns()
         started_at = timestamp()
         status = "completed"
@@ -183,6 +232,8 @@ class Tracer:
             raise
         finally:
             self._active.reset(token)
+            if status == "failed" and span._failure is not None:
+                span._attributes["failure"] = span._failure
             self._emit(
                 SpanEvent(
                     {
