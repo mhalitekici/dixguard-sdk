@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dixguard"
-version = "0.1.1"
+version = "0.2.0"
 description = "Execution monitoring for explicitly registered Python agents"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,9 +44,9 @@ include = ["/src/dixguard/*.py", "/src/dixguard/py.typed"]
 [tool.hatch.build.targets.sdist]
 include = [
     "/src/dixguard/*.py", "/src/dixguard/py.typed",
-    "/tests/**/*.py", "/examples/*/*.py", "/examples/__init__.py",
+    "/tests/**/*.py", "/examples/*/*.py", "/examples/*/README.md", "/examples/__init__.py",
     "/docs/*.md", "/.github/workflows/ci.yml",
-    "/.env.example", "/.gitignore", "/CHANGELOG.md", "/LICENSE", "/README.md",
+    "/.env.example", "/.gitignore", "/AGENTS.md", "/CHANGELOG.md", "/LICENSE", "/README.md",
 ]
 
 [tool.ruff]

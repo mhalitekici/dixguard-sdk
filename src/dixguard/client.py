@@ -16,18 +16,34 @@ from .exceptions import (
     RegistrationError,
 )
 from .models import AgentSpec, Event
+from .tracing import SpanEvent
 
 _RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
 
 
 class DeliveryError(Exception):
-    def __init__(self, retryable: bool) -> None:
+    def __init__(self, retryable: bool, status: int | None = None) -> None:
         super().__init__("The backend did not acknowledge the telemetry batch.")
         self.retryable = retryable
+        self.status = status
+
+
+class _BorrowedTransport(httpx.BaseTransport):
+    def __init__(self, transport: httpx.BaseTransport) -> None:
+        self._transport = transport
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        return self._transport.handle_request(request)
 
 
 class Client:
-    def __init__(self, config: Config, transport: httpx.BaseTransport | None) -> None:
+    def __init__(
+        self,
+        config: Config,
+        transport: httpx.BaseTransport | None,
+        *,
+        borrow_transport: bool = False,
+    ) -> None:
         try:
             self._http = httpx.Client(
                 base_url=config.base_url,
@@ -35,7 +51,9 @@ class Client:
                 timeout=config.timeout,
                 follow_redirects=False,
                 trust_env=False,
-                transport=transport,
+                transport=_BorrowedTransport(transport)
+                if transport and borrow_transport
+                else transport,
             )
         except httpx.InvalidURL:
             pass
@@ -44,8 +62,11 @@ class Client:
         raise ConfigurationError("Invalid DixGuard base URL.")
 
     def validate_connection(self) -> str:
+        return self.connection()[0]
+
+    def connection(self) -> tuple[str, dict[str, Any]]:
         try:
-            response = self._http.get("/v1/connection")
+            response = self._http.get("/v1/connection", headers={"X-DixGuard-Protocol": "2"})
         except httpx.TimeoutException:
             message = "DixGuard connection validation timed out."
         except httpx.RequestError:
@@ -58,7 +79,7 @@ class Client:
                 )
             project_id = self._identifier(response, "project_id")
             if project_id is not None:
-                return project_id
+                return project_id, dict(response.json())
             message = "DixGuard connection validation returned an invalid project ID."
         raise ConnectionValidationError(message)
 
@@ -83,9 +104,20 @@ class Client:
             message = "DixGuard agent registration returned an invalid agent ID."
         raise RegistrationError(message)
 
-    def send(self, events: list[Event]) -> None:
+    def send(self, events: list[Event | SpanEvent]) -> None:
+        payload = [event.to_payload() for event in events]
+        if isinstance(events[0], SpanEvent):
+            self._send("/v2/spans", {"protocol_version": 2, "spans": payload})
+        else:
+            self._send("/v1/events", {"events": payload})
+
+    def heartbeat(self, data: dict[str, object]) -> None:
+        self._send("/v2/heartbeats", data)
+
+    def _send(self, path: str, data: dict[str, object]) -> None:
+        status = None
         try:
-            response = self._post("/v1/events", {"events": [e.to_payload() for e in events]})
+            response = self._post(path, data)
         except httpx.TransportError:
             retryable = True
         except httpx.RequestError:
@@ -93,8 +125,9 @@ class Client:
         else:
             if response.is_success:
                 return
-            retryable = response.status_code in _RETRYABLE_STATUSES
-        raise DeliveryError(retryable)
+            status = response.status_code
+            retryable = status in _RETRYABLE_STATUSES
+        raise DeliveryError(retryable, status)
 
     def _post(self, path: str, payload: dict[str, object]) -> httpx.Response:
         return self._http.post(

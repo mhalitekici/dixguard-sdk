@@ -10,7 +10,9 @@ from .exceptions import (
     SupervisorClosedError,
 )
 from .models import JSONValue, TelemetryStats
+from .runtime import HeartbeatStats
 from .supervisor import Supervisor
+from .tracing import Span, TraceContext
 
 __all__ = [
     "AgentConflictError",
@@ -18,7 +20,10 @@ __all__ = [
     "ConfigurationError",
     "ConnectionValidationError",
     "DixGuardError",
+    "HeartbeatStats",
     "JSONValue",
+    "Span",
+    "TraceContext",
     "RegistrationError",
     "Supervisor",
     "SupervisorClosedError",

@@ -5,10 +5,10 @@ self-healing platform. The SDK registers explicitly selected Python callables
 with an authenticated API and reports execution timings, completion,
 failures, and cancellations.
 
-Version 0.1.1 supports synchronous functions, coroutine functions, and Python
-callable objects. The examples and integration tests use a test-only mock
-backend. The production service, dashboard, and self-healing capabilities
-are planned.
+Version 0.2.0 supports synchronous functions, coroutine functions, callable
+objects, replica heartbeats, and explicitly instrumented distributed traces.
+Use the self-hosted DixGuard platform to inspect runtime connectivity, execution
+outcomes, and reported LLM and tool telemetry.
 
 ## Current limitations
 
@@ -19,8 +19,9 @@ are planned.
   and decide whether to run their original callables without telemetry.
 - **Telemetry lives in memory.** Pending events can be lost when the process
   exits or crashes. There is no disk-backed queue or replay after restart.
-- **Telemetry is driven by calls.** The SDK sends no heartbeats, so silence
-  cannot distinguish an idle agent from an unavailable one.
+- **Advanced features are negotiated at startup.** Protocol 1 servers preserve
+  legacy execution reporting. Check `capabilities` and `heartbeat_stats` after
+  connecting. Explicit LLM and tool spans count as dropped when unsupported.
 - **Execution telemetry reports technical outcomes.** A normally returned
   result can still be incorrect. The SDK does not evaluate results or detect
   semantic anomalies.
@@ -32,11 +33,11 @@ built wheel.
 
 ```bash
 python -m pip install .
-python -m pip install dist/dixguard-0.1.1-py3-none-any.whl
+python -m pip install dist/dixguard-0.2.0-py3-none-any.whl
 ```
 
-Once the distribution is published on PyPI, the installation command will be
-`pip install dixguard`.
+`pip install dixguard` currently installs legacy SDK 0.1.1. Install the local
+wheel to use Phase 2 features.
 
 ## Configuration
 
@@ -111,6 +112,24 @@ callables that return awaitables, a wrapper observes the call that creates
 the returned object. Subsequent iteration or awaiting that object is outside
 that call's execution.
 
+## Heartbeats and tracing
+
+`Supervisor(heartbeat_interval=15, app_version="2.0", environment="staging")`
+creates a runtime UUID and starts a dedicated heartbeat worker when supported.
+Set `heartbeat_interval=None` to disable heartbeats. Configure the interval
+below the server stale threshold. Construct a supervisor in each process after
+forking. Call `close()` and check `heartbeat_stats.stop_acknowledged` to confirm
+graceful stop. A running supervisor retries heartbeats on subsequent intervals.
+
+Within a workflow, use `with supervisor.llm(provider, model) as call:` and
+`with supervisor.tool(tool_name):` around existing calls. Call
+`call.set_usage(...)` only with explicitly available provider metadata.
+Use `trace_context().to_traceparent()` at an outbound boundary and
+`continue_trace(TraceContext.from_traceparent(value))` in the receiver. Pass
+only trusted context across process boundaries. Workflow contexts inherit an
+active trace by default, and `new_trace=True` starts an independent root.
+The [company example](examples/advanced/README.md) runs without paid services.
+
 ## Delivery and errors
 
 - Configuration, authentication, connection validation, and registration
@@ -139,7 +158,7 @@ that call's execution.
   active calls before closing when their terminal events matter. Previously
   returned wrappers still run after close and their events count as dropped.
 - The context manager initiates close at exit. Use `telemetry_stats` to
-  inspect `accepted`, `delivered`, `dropped`, `undelivered`, and `pending`.
+  inspect `accepted` (queued), `delivered` (acknowledged), `dropped`, `undelivered`, and `pending`.
   A successful flush or close reports completion of the wait. Check loss
   counters separately for delivery outcomes.
 
@@ -172,7 +191,7 @@ against the loopback server and checks the exact event counts. Run
 `python -m tests.verify_wheel <path-to-clean-venv-python>` after installing
 the built wheel and its HTTPX dependency in that environment.
 
-The [HTTP contract](docs/api-contract.md) specifies payloads and idempotency.
+The [protocol 2 contract](docs/telemetry-protocol-v2.md) describes negotiation and advanced payloads. The [legacy HTTP contract](docs/api-contract.md) describes execution ingestion.
 Configuration, registration, execution context, instrumentation, and
 delivery live in separate modules. Future LangGraph, CrewAI, OpenAI Agents
 SDK, and custom adapters can integrate at the wrapping and context

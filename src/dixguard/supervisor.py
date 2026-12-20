@@ -1,21 +1,28 @@
 """Public client for registering and observing Python agents."""
 
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+import math
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
+from importlib.metadata import version
 from threading import Lock
+from time import monotonic
 from types import TracebackType
 from typing import ParamSpec, TypeVar, overload
+from uuid import uuid4
 
 import httpx
 
 from .client import Client
 from .config import Config
-from .exceptions import RegistrationError, SupervisorClosedError
+from .exceptions import ConfigurationError, RegistrationError, SupervisorClosedError
 from .execution import ExecutionContext
 from .instrumentation import Instrumentation
-from .models import AgentSpec, JSONValue, TelemetryStats
+from .models import AgentSpec, JSONValue, TelemetryStats, timestamp
 from .registry import Registry
+from .runtime import Heartbeats, HeartbeatStats
 from .telemetry import Telemetry, wait_timeout
+from .tracing import Span, SpanEvent, TraceContext, Tracer, label
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -41,6 +48,9 @@ class Supervisor:
         retry_backoff: float = 0.1,
         shutdown_timeout: float = 5.0,
         transport: httpx.BaseTransport | None = None,
+        heartbeat_interval: float | None = 15.0,
+        app_version: str | None = None,
+        environment: str | None = None,
     ) -> None:
         config = Config.resolve(
             api_key,
@@ -53,19 +63,98 @@ class Supervisor:
             retry_backoff=retry_backoff,
             shutdown_timeout=shutdown_timeout,
         )
+        if heartbeat_interval is not None and (
+            type(heartbeat_interval) not in (int, float)
+            or not math.isfinite(heartbeat_interval)
+            or not 1 <= heartbeat_interval <= 86400
+        ):
+            raise ConfigurationError("Heartbeat interval must be between 1 and 86400 seconds.")
+        try:
+            if app_version is not None:
+                label(app_version)
+            if environment is not None:
+                label(environment)
+        except ValueError:
+            raise ConfigurationError(
+                "App version and environment must be telemetry labels."
+            ) from None
+        self._runtime_id = str(uuid4())
+        self._started_at = timestamp()
         self._control = Lock()
         self._closed = False
         self._shutdown_timeout = config.shutdown_timeout
         self._context = ExecutionContext()
         self._client = Client(config, transport)
         try:
-            self._project_id = self._client.validate_connection()
+            self._project_id, connection = self._client.connection()
+            offered = connection.get("capabilities")
+            self._capabilities = (
+                frozenset(name for name in ("spans", "heartbeat") if name in offered)
+                if connection.get("protocol_version") == 2 and isinstance(offered, list)
+                else frozenset()
+            )
+            stale = connection.get("heartbeat_stale_seconds")
+            offline = connection.get("heartbeat_offline_seconds")
+            heartbeat_enabled = heartbeat_interval is not None and "heartbeat" in self._capabilities
+            if heartbeat_enabled and (
+                type(stale) is not int
+                or type(offline) is not int
+                or heartbeat_interval is None
+                or not heartbeat_interval < stale < offline
+            ):
+                raise ConfigurationError(
+                    "Heartbeat interval must precede server stale and offline thresholds."
+                )
+            batch_limit = connection.get("event_batch_limit")
+            if type(batch_limit) is int and batch_limit > 0:
+                config = replace(config, batch_size=min(config.batch_size, batch_limit))
             self._telemetry = Telemetry(self._client, config)
+            self._heartbeat = None
+            if heartbeat_enabled and heartbeat_interval is not None:
+                heartbeat_client = Client(
+                    replace(config, timeout=min(config.timeout, 2.0)),
+                    transport,
+                    borrow_transport=True,
+                )
+                self._heartbeat = Heartbeats(
+                    heartbeat_client,
+                    heartbeat_interval,
+                    self._runtime_id,
+                    self._started_at,
+                    version("dixguard"),
+                    app_version,
+                    environment,
+                )
         except BaseException:
             self._client.close()
             raise
-        instrumentation = Instrumentation(self._telemetry.emit, self._context)
-        self._registry = Registry(self._client, instrumentation, self._telemetry.emit)
+        self._tracer = Tracer(self._runtime_id, self._emit_span)
+        instrumentation = Instrumentation(
+            self._telemetry.emit,
+            self._context,
+            self._tracer if "spans" in self._capabilities else None,
+        )
+        self._registry = Registry(
+            self._client,
+            instrumentation,
+            self._telemetry.emit,
+            self._heartbeat.register if self._heartbeat else None,
+        )
+
+    @property
+    def runtime_id(self) -> str:
+        """Return the UUID for this Supervisor lifetime. Construct after forking."""
+        return self._runtime_id
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        """Advanced capabilities negotiated at construction."""
+        return self._capabilities
+
+    @property
+    def heartbeat_stats(self) -> HeartbeatStats | None:
+        """Return heartbeat acknowledgements and failures when monitoring is enabled."""
+        return self._heartbeat.stats() if self._heartbeat else None
 
     @property
     def project_id(self) -> str:
@@ -127,9 +216,48 @@ class Supervisor:
 
         return register if function is None else register(function)
 
-    def workflow(self, workflow_id: str) -> AbstractContextManager[None]:
-        """Attach a workflow ID to wrapped calls in the current execution context."""
-        return self._context.workflow(workflow_id)
+    @contextmanager
+    def workflow(self, workflow_id: str, *, new_trace: bool = False) -> Iterator[None]:
+        """Attach a workflow ID and open an observed span when supported."""
+        with self._context.workflow(workflow_id):
+            if "spans" in self._capabilities:
+                with self._tracer.span("workflow", workflow_id, {}, root=new_trace):
+                    yield
+            else:
+                yield
+
+    def trace_context(self) -> TraceContext | None:
+        """Return the current propagation context."""
+        return self._tracer.current
+
+    def continue_trace(self, parent: TraceContext) -> AbstractContextManager[None]:
+        """Use an incoming context as the parent for local spans."""
+        return self._tracer.continue_trace(parent)
+
+    def llm(self, provider: str, model: str) -> AbstractContextManager[Span]:
+        """Measure an explicit call and optionally record caller-supplied usage."""
+        return self._tracer.span(
+            "llm", self._context.workflow_id, {"provider": label(provider), "model": label(model)}
+        )
+
+    def tool(
+        self, tool_name: str, *, tool_call_id: str | None = None
+    ) -> AbstractContextManager[Span]:
+        """Measure an explicit tool call without capturing arguments or results."""
+        return self._tracer.span(
+            "tool",
+            self._context.workflow_id,
+            {
+                "tool_name": label(tool_name),
+                "tool_call_id": str(uuid4()) if tool_call_id is None else label(tool_call_id),
+            },
+        )
+
+    def _emit_span(self, span: SpanEvent) -> None:
+        if "spans" in self._capabilities:
+            self._telemetry.emit(span)
+        else:
+            self._telemetry.drop()
 
     @property
     def telemetry_stats(self) -> TelemetryStats:
@@ -145,8 +273,12 @@ class Supervisor:
         budget = wait_timeout(timeout, self._shutdown_timeout)
         with self._control:
             self._closed = True
+            if self._heartbeat:
+                self._heartbeat.start_shutdown()
             self._telemetry.start_shutdown()
-        return self._telemetry.wait_closed(budget)
+        deadline = monotonic() + budget
+        heartbeat_done = self._heartbeat is None or self._heartbeat.wait_closed(budget)
+        return self._telemetry.wait_closed(max(0.0, deadline - monotonic())) and heartbeat_done
 
     def _require_open(self) -> None:
         if self._closed:

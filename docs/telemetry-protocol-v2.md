@@ -1,6 +1,6 @@
 # DixGuard SDK telemetry protocol 2
 
-Protocol 2 is additive. GET /v1/connection?protocol_version=2 authenticates as before and returns project_id, protocol_version: 2, capabilities: ["heartbeat", "spans"], event_batch_limit, request_bytes, heartbeat_stale_seconds, and heartbeat_offline_seconds. Requests without the opt-in still receive only project_id. The project is derived from the Bearer key. An absent version or capability means it is unavailable. A 0.2 SDK exposes negotiated capabilities and reports explicitly requested unsupported spans in its drop counters. A new Supervisor negotiates at startup.
+Protocol 2 is additive. GET /v1/connection with X-DixGuard-Protocol: 2 authenticates as before and returns project_id, protocol_version: 2, capabilities: ["heartbeat", "spans"], event_batch_limit, request_bytes, heartbeat_stale_seconds, and heartbeat_offline_seconds. Requests without the opt-in still receive only project_id. The project is derived from the Bearer key. An absent version or capability means it is unavailable. A 0.2 SDK exposes negotiated capabilities and reports explicitly requested unsupported spans in its drop counters. A new Supervisor negotiates at startup.
 
 | Client | Protocol 1 server | Protocol 2 server |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ Protocol 2 is additive. GET /v1/connection?protocol_version=2 authenticates as b
 
 ## Heartbeat
 
-POST /v2/heartbeats accepts protocol_version (integer 2), runtime_id (UUID), sdk_version and python_version (bounded labels), started_at (offset-aware ISO 8601), optional app_version and environment, agent_ids (array of up to 256 distinct registered UUIDs), and stopped (boolean). A runtime sends complete current membership across successive periodic heartbeats. Its metadata is immutable. Receipt time is authoritative. Stop is terminal for a runtime ID; the client uses a new UUID at startup. A successful response is 204 after commit. Default interval, stale, and offline thresholds are 15, 45, and 60 seconds. Keep interval < stale < offline. The server applies its thresholds to every replica. An agent is online if any runtime is online, otherwise stale if a runtime is stale, otherwise offline if any runtime timed out, otherwise stopped if all known runtimes stopped. With no heartbeat evidence it is unknown.
+POST /v2/heartbeats accepts protocol_version (integer 2), runtime_id (UUID), sdk_version and python_version (bounded labels), started_at (offset-aware ISO 8601), optional app_version and environment, agent_ids (array of up to 256 distinct registered UUIDs), and stopped (boolean). Runtime registrations are additive for its lifetime. Each periodic cycle can report membership in multiple bounded requests. Its metadata is immutable. Receipt time is authoritative. Stop is terminal for a runtime ID; the client uses a new UUID at startup. A successful response is 204 after commit. Default interval, stale, and offline thresholds are 15, 45, and 60 seconds. Keep interval < stale < offline. The server applies its thresholds to every replica. An agent is online if any runtime is online, otherwise stale if a runtime is stale, otherwise offline if any runtime timed out, otherwise stopped if all known runtimes stopped. With no heartbeat evidence it is unknown.
 
 ## Spans
 

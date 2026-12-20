@@ -115,3 +115,13 @@ class TelemetryStats:
     dropped: int
     undelivered: int
     pending: int
+
+    @property
+    def acknowledged(self) -> int:
+        """Events with a successful ingestion acknowledgement."""
+        return self.delivered
+
+    @property
+    def queued(self) -> int:
+        """Cumulative events accepted into the delivery queue."""
+        return self.accepted

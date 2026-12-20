@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Negotiate protocol 2 capabilities while preserving registration and execution reporting.
+- Track runtime identities, heartbeat acknowledgements, and confirmed graceful stops.
+- Record context-local workflow and agent spans and explicit LLM and tool calls.
+- Propagate traces between cooperating processes using version 00 traceparent.
+- Account for unsupported explicit spans and split batches rejected by size limits.
+- Add a runnable company integration example with simulated provider metadata.
+
 ## 0.1.1
 
 - Prepared the first public release with MIT licensing and author metadata.
