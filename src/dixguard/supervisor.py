@@ -102,7 +102,13 @@ class Supervisor:
             self._capabilities = (
                 frozenset(
                     name
-                    for name in ("spans", "heartbeat", "failure_details", "recovery_v1")
+                    for name in (
+                        "spans",
+                        "heartbeat",
+                        "failure_details",
+                        "recovery_v1",
+                        "recovery_approval_v1",
+                    )
                     if name in offered
                 )
                 if connection.get("protocol_version") == 2 and isinstance(offered, list)
@@ -152,6 +158,7 @@ class Supervisor:
             self._client,
             self._runtime_id,
             recovery_key if "recovery_v1" in self._capabilities else None,
+            approval_wait="recovery_approval_v1" in self._capabilities,
         )
         self._tracer = Tracer(
             self._runtime_id,

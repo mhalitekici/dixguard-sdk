@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0.dev1 (unpublished Phase 5 candidate)
+
+- Wait for a scoped operator decision within the original monotonic recovery budget.
+- Instrument supported LangChain Core, LangGraph and OpenAI Python v1 call paths through optional adapters.
+- Preserve native exceptions and intentional LangGraph interrupts and forward only bounded metadata.
+
 ## 0.4.0.dev2 (unpublished Phase 4 hardening candidate)
 
 - Cap each recovery lease and attempt budget with local monotonic deadlines.

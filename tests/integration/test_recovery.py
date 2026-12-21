@@ -26,6 +26,9 @@ class Control:
         self.invocations: list[dict[str, Any]] = []
         self.proposals: list[dict[str, Any]] = []
         self.outcomes: list[dict[str, Any]] = []
+        self.decisions: list[str] | None = None
+        self.polls = 0
+        self.claims = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         import json
@@ -38,6 +41,8 @@ class Control:
                 if self.offered and request.headers.get("X-DixGuard-Recovery") == "1"
                 else []
             )
+            if capabilities and self.decisions is not None:
+                capabilities.append("recovery_approval_v1")
             return httpx.Response(
                 200,
                 json={
@@ -63,7 +68,7 @@ class Control:
             return httpx.Response(
                 201,
                 json={
-                    "status": "AUTHORIZED",
+                    "status": "PENDING_APPROVAL" if self.decisions is not None else "AUTHORIZED",
                     "id": body["id"],
                     "strategy": self.strategy,
                     "provider": self.provider,
@@ -71,7 +76,20 @@ class Control:
                     **budget,
                 },
             )
+        if path.endswith("/approval-status"):
+            assert self.decisions is not None
+            self.polls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "status": self.decisions.pop(0) if self.decisions else "PENDING",
+                    "id": path.split("/")[-2],
+                    "remaining_ms": 2000,
+                    "wait_ms": 0,
+                },
+            )
         if path.endswith("/claim"):
+            self.claims += 1
             if self.on_claim is not None:
                 self.on_claim()
             if self.lost_claim:
@@ -332,3 +350,61 @@ def test_no_local_strategy_skips_recovery_handshake() -> None:
 
         assert worker() == "healthy"
         assert not control.invocations
+
+
+@pytest.mark.parametrize("decision", ["APPROVED", "REJECTED", "EXPIRED"])
+def test_approval_is_polled_and_only_approved_attempt_is_claimed(decision: str) -> None:
+    control = Control()
+    control.decisions = ["PENDING", decision]
+    original = TimeoutError("original")
+    calls = 0
+
+    def provider(_: float) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise original
+        return "ok"
+
+    with control.supervisor() as sdk:
+
+        @sdk.agent
+        def worker() -> str:
+            return sdk.recover("infer", provider, options=SAFE)
+
+        if decision == "APPROVED":
+            assert worker() == "ok"
+        else:
+            with pytest.raises(TimeoutError) as found:
+                worker()
+            assert found.value is original
+        assert control.polls == 2
+        assert control.claims == int(decision == "APPROVED")
+
+
+def test_cancellation_during_approval_wait_never_claims() -> None:
+    control = Control()
+    control.decisions = []
+
+    async def scenario() -> None:
+        async def provider(_: float) -> str:
+            raise TimeoutError("original")
+
+        with control.supervisor() as sdk:
+
+            @sdk.agent
+            async def worker() -> str:
+                return await sdk.recover_async("infer", provider, options=SAFE)
+
+            async def observe_poll() -> None:
+                while not control.polls:
+                    await asyncio.sleep(0.01)
+
+            task = asyncio.create_task(worker())
+            await asyncio.wait_for(observe_poll(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert control.claims == 0
+
+    asyncio.run(scenario())

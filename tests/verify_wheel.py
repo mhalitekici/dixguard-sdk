@@ -29,6 +29,9 @@ def verify(python: Path) -> None:
                 "assert sys.prefix != sys.base_prefix, 'Use a virtual environment interpreter'; "
                 "assert importlib.metadata.version('dixguard') == sys.argv[3]; "
                 "assert pathlib.Path(dixguard.__file__).is_relative_to(sys.prefix); "
+                "import dixguard.adapters.langchain, dixguard.adapters.langgraph; "
+                "import dixguard.adapters.openai; "
+                "assert {'langchain_core', 'langgraph', 'openai'}.isdisjoint(sys.modules); "
                 "sys.path.append(sys.argv[1]); "
                 "runpy.run_module(sys.argv[2], run_name='__main__')"
             ),

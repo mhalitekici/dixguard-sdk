@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dixguard"
-version = "0.4.0.dev2"
+version = "0.5.0.dev1"
 description = "Execution monitoring for explicitly registered Python agents"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,9 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = ["build", "mypy", "pytest>=8", "pytest-cov", "ruff", "twine"]
+langchain = ["langchain-core>=0.3.79,<0.4"]
+langgraph = ["langgraph>=0.6.10,<0.7", "langchain-core>=0.3.79,<0.4"]
+openai = ["openai>=1.109.1,<2"]
 
 [tool.hatch.build]
 skip-excluded-dirs = true
@@ -39,11 +42,11 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 sources = ["src"]
-include = ["/src/dixguard/*.py", "/src/dixguard/py.typed"]
+include = ["/src/dixguard/**/*.py", "/src/dixguard/py.typed"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "/src/dixguard/*.py", "/src/dixguard/py.typed",
+    "/src/dixguard/**/*.py", "/src/dixguard/py.typed",
     "/tests/**/*.py", "/examples/*/*.py", "/examples/*/README.md", "/examples/__init__.py",
     "/docs/*.md", "/.github/workflows/ci.yml",
     "/.env.example", "/.gitignore", "/AGENTS.md", "/CHANGELOG.md", "/LICENSE", "/README.md",

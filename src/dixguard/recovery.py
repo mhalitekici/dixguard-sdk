@@ -16,7 +16,7 @@ import httpx
 
 from .client import Client
 from .execution import ActiveExecution
-from .tracing import label
+from .tracing import failure_status, label
 
 R = TypeVar("R")
 FailureCategory = Literal[
@@ -142,10 +142,13 @@ class _Callbacks(Generic[R]):
 
 
 class Recovery:
-    def __init__(self, client: Client, runtime_id: str, key: str | None) -> None:
+    def __init__(
+        self, client: Client, runtime_id: str, key: str | None, *, approval_wait: bool = False
+    ) -> None:
         self._client = client
         self._runtime_id = runtime_id
         self._key = key
+        self._approval_wait = approval_wait
         self._disabled = Event()
         self._counts: Counter[str] = Counter()
         self._lock = Lock()
@@ -265,6 +268,55 @@ class Recovery:
         if not confirmed:
             self._count("unconfirmed")
 
+    @staticmethod
+    def _after_decision(
+        proposal: dict[str, Any], reply: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        if reply is None or reply.get("id") != proposal["id"]:
+            return None
+        if reply.get("status") == "APPROVED":
+            return {**proposal, "status": "AUTHORIZED", "wait_ms": reply.get("wait_ms")}
+        return proposal if reply.get("status") == "PENDING" else None
+
+    def _wait_for_approval(
+        self, active: ActiveExecution, path: str, proposal: dict[str, Any], deadline: float
+    ) -> tuple[dict[str, Any] | None, float]:
+        interval = 0.1
+        while self._approval_wait and active.active and monotonic() + interval < deadline:
+            if self._disabled.wait(interval) or not active.active:
+                break
+            sent_at = monotonic()
+            reply = self._request(f"{path}/approval-status", {}, deadline)
+            decided = self._after_decision(proposal, reply)
+            if decided is None:
+                break
+            assert reply is not None
+            deadline = _server_deadline(reply, "remaining_ms", sent_at, deadline)
+            if decided["status"] == "AUTHORIZED":
+                return decided, deadline
+            interval = min(0.5, interval * 2)
+        return None, deadline
+
+    async def _wait_for_approval_async(
+        self, active: ActiveExecution, path: str, proposal: dict[str, Any], deadline: float
+    ) -> tuple[dict[str, Any] | None, float]:
+        interval = 0.1
+        while self._approval_wait and active.active and monotonic() + interval < deadline:
+            await asyncio.sleep(interval)
+            if self._disabled.is_set() or not active.active:
+                break
+            sent_at = monotonic()
+            reply = await self._async_request(f"{path}/approval-status", {}, deadline)
+            decided = self._after_decision(proposal, reply)
+            if decided is None:
+                break
+            assert reply is not None
+            deadline = _server_deadline(reply, "remaining_ms", sent_at, deadline)
+            if decided["status"] == "AUTHORIZED":
+                return decided, deadline
+            interval = min(0.5, interval * 2)
+        return None, deadline
+
     def invoke(
         self,
         active: ActiveExecution | None,
@@ -289,6 +341,8 @@ class Recovery:
             try:
                 return primary(options.primary_timeout)
             except Exception as original:
+                if failure_status(original) == "cancelled":
+                    raise
                 return self._retry(
                     active, run, original, callbacks, options, verify, lease_deadline
                 )
@@ -318,14 +372,17 @@ class Recovery:
                 {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
                 deadline,
             )
+            path = f"{run}/attempts/{action}"
+            if proposal is not None and proposal.get("id") == action and options.retry_safe:
+                deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
+                if proposal.get("status") == "PENDING_APPROVAL":
+                    proposal, deadline = self._wait_for_approval(active, path, proposal, deadline)
             approved = self._authorized(action, proposal, callbacks)
             if proposal is None or approved is None or not options.retry_safe:
                 break
-            deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
             callback, delay_seconds = approved
             if monotonic() + delay_seconds >= deadline or self._disabled.wait(delay_seconds):
                 break
-            path = f"{run}/attempts/{action}"
             sent_at = monotonic()
             granted = self._request(f"{path}/claim", {}, deadline)
             remaining = self._remaining(granted, action, proposal, sent_at, deadline)
@@ -337,6 +394,13 @@ class Recovery:
                 if verify is not None and not verify(value):
                     raise RecoveryFailure("UNKNOWN")
             except Exception as error:
+                if failure_status(error) == "cancelled":
+                    self._request(
+                        f"{path}/outcome",
+                        {"status": "CANCELLED", "verification": "cancelled"},
+                        deadline,
+                    )
+                    raise
                 failure = error
                 status, evidence = "FAILED", "callback_failed"
             except BaseException:
@@ -384,6 +448,8 @@ class Recovery:
             try:
                 return await primary(options.primary_timeout)
             except Exception as original:
+                if failure_status(original) == "cancelled":
+                    raise
                 return await self._retry_async(
                     active, run, original, callbacks, options, verify, lease_deadline
                 )
@@ -413,17 +479,22 @@ class Recovery:
                 {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
                 deadline,
             )
+            path = f"{run}/attempts/{action}"
+            if proposal is not None and proposal.get("id") == action and options.retry_safe:
+                deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
+                if proposal.get("status") == "PENDING_APPROVAL":
+                    proposal, deadline = await self._wait_for_approval_async(
+                        active, path, proposal, deadline
+                    )
             approved = self._authorized(action, proposal, callbacks)
             if proposal is None or approved is None or not options.retry_safe:
                 break
-            deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
             callback, delay_seconds = approved
             if monotonic() + delay_seconds >= deadline:
                 break
             await asyncio.sleep(delay_seconds)
             if not active.active or self._disabled.is_set():
                 break
-            path = f"{run}/attempts/{action}"
             sent_at = monotonic()
             granted = await self._async_request(f"{path}/claim", {}, deadline)
             remaining = self._remaining(granted, action, proposal, sent_at, deadline)
@@ -435,6 +506,13 @@ class Recovery:
                 if verify is not None and not verify(value):
                     raise RecoveryFailure("UNKNOWN")
             except Exception as error:
+                if failure_status(error) == "cancelled":
+                    await self._async_request(
+                        f"{path}/outcome",
+                        {"status": "CANCELLED", "verification": "cancelled"},
+                        deadline,
+                    )
+                    raise
                 failure = error
                 status, evidence = "FAILED", "callback_failed"
             except asyncio.CancelledError:

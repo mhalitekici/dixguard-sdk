@@ -33,8 +33,26 @@ def error_type(error: BaseException) -> str:
     )
 
 
+_interruptions: ContextVar[tuple[type[BaseException], ...]] = ContextVar(
+    "dixguard_framework_interrupts", default=()
+)
+
+
+@contextmanager
+def intentional_interrupts(*errors: type[BaseException]) -> Iterator[None]:
+    token = _interruptions.set((*_interruptions.get(), *errors))
+    try:
+        yield
+    finally:
+        _interruptions.reset(token)
+
+
 def failure_status(error: BaseException) -> str:
-    return "cancelled" if isinstance(error, (asyncio.CancelledError, CancelledError)) else "failed"
+    if isinstance(error, (asyncio.CancelledError, CancelledError)) or isinstance(
+        error, _interruptions.get()
+    ):
+        return "cancelled"
+    return "failed"
 
 
 @dataclass(frozen=True)
@@ -78,6 +96,11 @@ class Span:
     _failure: dict[str, object] | None = field(default=None, init=False)
     _attributes: dict[str, object] = field(default_factory=dict, init=False)
     _error_code: str | None = field(default=None, init=False)
+    _cancelled: bool = field(default=False, init=False)
+
+    def mark_cancelled(self) -> None:
+        """Mark a deliberately interrupted operation without changing its result or exception."""
+        self._cancelled = True
 
     def set_failure_details(
         self,
@@ -232,6 +255,8 @@ class Tracer:
             raise
         finally:
             self._active.reset(token)
+            if span._cancelled:
+                status = "cancelled"
             if status == "failed" and span._failure is not None:
                 span._attributes["failure"] = span._failure
             self._emit(

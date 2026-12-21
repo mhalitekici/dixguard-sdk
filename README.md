@@ -33,7 +33,7 @@ built wheel.
 
 ```bash
 python -m pip install .
-python -m pip install dist/candidate/dixguard-0.4.0.dev2-py3-none-any.whl
+python -m pip install dist/candidate/dixguard-0.5.0.dev1-py3-none-any.whl
 ```
 
 `pip install dixguard` currently installs legacy SDK 0.1.1. Install the local
@@ -213,7 +213,7 @@ against the loopback server and checks the exact event counts. Run
 `python -m tests.verify_wheel <path-to-clean-venv-python>` after installing
 the built wheel and its HTTPX dependency in that environment.
 
-The [protocol 2 contract](docs/telemetry-protocol-v2.md) describes negotiation and advanced payloads. The [legacy HTTP contract](docs/api-contract.md) describes execution ingestion. [Inline recovery](docs/recovery.md) covers the optional Phase 4 APIs.
+The [protocol 2 contract](docs/telemetry-protocol-v2.md) describes negotiation and advanced payloads. The [legacy HTTP contract](docs/api-contract.md) describes execution ingestion. See [inline recovery](docs/recovery.md) and [framework adapters](docs/integrations.md) for optional Phase 5 features.
 Configuration, registration, execution context, instrumentation, and
 delivery live in separate modules. Future LangGraph, CrewAI, OpenAI Agents
 SDK, and custom adapters can integrate at the wrapping and context
