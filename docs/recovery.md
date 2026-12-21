@@ -67,6 +67,13 @@ budget. `sdk.recovery_stats` reports local outcomes and separately counts
 unconfirmed control responses. `sdk.disable_recovery()` immediately stops
 new attempts for that Supervisor.
 
+Each call gets a distinct invocation UUID, including when concurrent or
+sequential calls share an operation label inside the same agent execution.
+Use the label for policy matching and the invocation UUID for identity.
+The SDK caps the lease and the server's reported remaining budget with
+monotonic deadlines anchored before the corresponding request. A delayed
+claim response or a subsequent grant cannot extend either deadline.
+
 Python cannot forcibly cancel arbitrary synchronous callbacks safely.
 Synchronous adapters must honor the supplied timeout. Async attempts use
 cooperative cancellation, so adapters must propagate cancellation. A

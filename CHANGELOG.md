@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0.dev2 (unpublished Phase 4 hardening candidate)
+
+- Cap each recovery lease and attempt budget with local monotonic deadlines.
+- Skip recovery handshakes when an operation registers no recovery strategy.
+
 ## 0.4.0.dev1 (unpublished Phase 4 candidate)
 
 - Run policy-authorized retry, provider fallback, and context recovery in the local SDK.

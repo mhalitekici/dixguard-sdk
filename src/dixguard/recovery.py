@@ -38,6 +38,16 @@ _STATUSES: dict[int, FailureCategory] = {
     503: "PROVIDER_UNAVAILABLE",
     504: "TIMEOUT",
 }
+_MAX_LEASE_SECONDS = 120
+
+
+def _server_deadline(payload: dict[str, Any], field: str, sent_at: float, deadline: float) -> float:
+    if field not in payload:
+        return deadline  # The initial Phase 4 backend did not advertise relative limits.
+    remaining = payload[field]
+    if type(remaining) is not int or remaining <= 0:
+        return sent_at
+    return min(deadline, sent_at + min(remaining, _MAX_LEASE_SECONDS * 1000) / 1000)
 
 
 class RecoveryFailure(Exception):
@@ -179,7 +189,13 @@ class Recovery:
         options: RecoveryOptions,
         callbacks: _Callbacks[R],
     ) -> dict[str, object] | None:
-        if active is None or not active.active or self._key is None or self._disabled.is_set():
+        if (
+            active is None
+            or not active.active
+            or self._key is None
+            or self._disabled.is_set()
+            or not callbacks.callbacks
+        ):
             return None
         if len(label(operation)) > 64:
             raise ValueError("Recovery operation IDs must be at most 64 characters.")
@@ -263,15 +279,19 @@ class Recovery:
         opening = self._opening(active, operation, options, callbacks)
         if active is None or opening is None:
             return primary(options.primary_timeout)
-        opened = self._request("runs", opening, monotonic() + 0.5)
+        sent_at = monotonic()
+        opened = self._request("runs", opening, sent_at + 0.5)
         if opened is None or opened.get("id") != opening["id"]:
             return primary(options.primary_timeout)
         run = f"runs/{opening['id']}"
+        lease_deadline = _server_deadline(opened, "lease_ms", sent_at, sent_at + _MAX_LEASE_SECONDS)
         try:
             try:
                 return primary(options.primary_timeout)
             except Exception as original:
-                return self._retry(active, run, original, callbacks, options, verify)
+                return self._retry(
+                    active, run, original, callbacks, options, verify, lease_deadline
+                )
         finally:
             self._request(f"{run}/close", {}, monotonic() + 0.25)
 
@@ -283,14 +303,16 @@ class Recovery:
         callbacks: _Callbacks[R],
         options: RecoveryOptions,
         verify: Callable[[R], bool] | None,
+        lease_deadline: float,
     ) -> R:
-        deadline = monotonic() + options.budget_seconds
+        deadline = min(lease_deadline, monotonic() + options.budget_seconds)
         failure = original
         for number in range(1, options.max_attempts + 1):
             if not active.active or self._disabled.is_set() or monotonic() >= deadline:
                 break
             action = str(uuid4())
             category, delay = _failure(failure)
+            sent_at = monotonic()
             proposal = self._request(
                 f"{run}/attempts",
                 {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
@@ -299,6 +321,7 @@ class Recovery:
             approved = self._authorized(action, proposal, callbacks)
             if proposal is None or approved is None or not options.retry_safe:
                 break
+            deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
             callback, delay_seconds = approved
             if monotonic() + delay_seconds >= deadline or self._disabled.wait(delay_seconds):
                 break
@@ -351,15 +374,19 @@ class Recovery:
         opening = self._opening(active, operation, options, callbacks)
         if active is None or opening is None:
             return await primary(options.primary_timeout)
-        opened = await self._async_request("runs", opening, monotonic() + 0.5)
+        sent_at = monotonic()
+        opened = await self._async_request("runs", opening, sent_at + 0.5)
         if opened is None or opened.get("id") != opening["id"]:
             return await primary(options.primary_timeout)
         run = f"runs/{opening['id']}"
+        lease_deadline = _server_deadline(opened, "lease_ms", sent_at, sent_at + _MAX_LEASE_SECONDS)
         try:
             try:
                 return await primary(options.primary_timeout)
             except Exception as original:
-                return await self._retry_async(active, run, original, callbacks, options, verify)
+                return await self._retry_async(
+                    active, run, original, callbacks, options, verify, lease_deadline
+                )
         finally:
             await self._async_request(f"{run}/close", {}, monotonic() + 0.25)
 
@@ -371,14 +398,16 @@ class Recovery:
         callbacks: _Callbacks[Awaitable[R]],
         options: RecoveryOptions,
         verify: Callable[[R], bool] | None,
+        lease_deadline: float,
     ) -> R:
-        deadline = monotonic() + options.budget_seconds
+        deadline = min(lease_deadline, monotonic() + options.budget_seconds)
         failure = original
         for number in range(1, options.max_attempts + 1):
             if not active.active or self._disabled.is_set() or monotonic() >= deadline:
                 break
             action = str(uuid4())
             category, delay = _failure(failure)
+            sent_at = monotonic()
             proposal = await self._async_request(
                 f"{run}/attempts",
                 {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
@@ -387,6 +416,7 @@ class Recovery:
             approved = self._authorized(action, proposal, callbacks)
             if proposal is None or approved is None or not options.retry_safe:
                 break
+            deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
             callback, delay_seconds = approved
             if monotonic() + delay_seconds >= deadline:
                 break

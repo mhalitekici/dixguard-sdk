@@ -1,11 +1,11 @@
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
 import pytest
 
-from dixguard import Fallback, RecoveryFailure, RecoveryOptions, Supervisor
+from dixguard import Fallback, RecoveryFailure, RecoveryOptions, Supervisor, recovery
 
 KEY = "dgr_" + "a" * 43
 SAFE = RecoveryOptions(retry_safe=True)
@@ -20,6 +20,10 @@ class Control:
         self.lost_claim = False
         self.lost_outcome = False
         self.wait_ms = 0
+        self.lease_ms: int | None = None
+        self.proposal_ms: int | None = None
+        self.on_claim: Callable[[], None] | None = None
+        self.invocations: list[dict[str, Any]] = []
         self.proposals: list[dict[str, Any]] = []
         self.outcomes: list[dict[str, Any]] = []
 
@@ -50,9 +54,12 @@ class Control:
         assert request.headers["Authorization"] == "Bearer " + KEY
         body = json.loads(request.content)
         if path == "/v2/recovery/runs":
-            return httpx.Response(201, json={"id": body["id"]})
+            self.invocations.append(body)
+            lease = {} if self.lease_ms is None else {"lease_ms": self.lease_ms}
+            return httpx.Response(201, json={"id": body["id"], **lease})
         if path.endswith("/attempts"):
             self.proposals.append(body)
+            budget = {} if self.proposal_ms is None else {"remaining_ms": self.proposal_ms}
             return httpx.Response(
                 201,
                 json={
@@ -61,9 +68,12 @@ class Control:
                     "strategy": self.strategy,
                     "provider": self.provider,
                     "wait_ms": self.wait_ms,
+                    **budget,
                 },
             )
         if path.endswith("/claim"):
+            if self.on_claim is not None:
+                self.on_claim()
             if self.lost_claim:
                 raise httpx.ReadTimeout("simulated lost claim")
             return httpx.Response(
@@ -239,3 +249,86 @@ def test_healthy_call_and_invalid_options() -> None:
         RecoveryOptions(max_attempts=6)
     with pytest.raises(ValueError):
         Fallback("backup", lambda _: "ok", -1)
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("bound", ["lease", "authorization"])
+def test_oversized_claim_cannot_extend_monotonic_deadline(
+    monkeypatch: pytest.MonkeyPatch, async_mode: bool, bound: str
+) -> None:
+    control = Control()
+    start = 10.0
+    clock = [start]
+    monkeypatch.setattr(recovery, "monotonic", lambda: clock[0])
+    control.on_claim = lambda: clock.__setitem__(0, start + 0.3)
+    if bound == "lease":
+        control.lease_ms = 250
+    else:
+        control.proposal_ms = 250
+    error = TimeoutError("original")
+    calls = 0
+
+    def primary(_: float) -> str:
+        nonlocal calls
+        calls += 1
+        raise error
+
+    async def async_primary(timeout: float) -> str:
+        return primary(timeout)
+
+    with control.supervisor() as sdk:
+
+        @sdk.agent
+        def worker() -> str:
+            return sdk.recover("infer", primary, options=SAFE)
+
+        @sdk.agent
+        async def async_worker() -> str:
+            return await sdk.recover_async("infer", async_primary, options=SAFE)
+
+        with pytest.raises(TimeoutError) as found:
+            if async_mode:
+                asyncio.run(async_worker())
+            else:
+                worker()
+        assert found.value is error
+        assert calls == 1 and len(control.proposals) == 1
+        assert not control.outcomes and sdk.recovery_stats.attempted == 0
+
+
+def test_same_label_calls_have_distinct_invocation_ids_in_one_execution() -> None:
+    control = Control()
+
+    async def scenario() -> None:
+        with control.supervisor() as sdk:
+
+            async def prime(_: float) -> str:
+                return "healthy"
+
+            @sdk.agent
+            async def worker() -> list[str]:
+                return list(
+                    await asyncio.gather(
+                        sdk.recover_async("infer", prime, options=SAFE),
+                        sdk.recover_async("infer", prime, options=SAFE),
+                    )
+                )
+
+            assert await worker() == ["healthy", "healthy"]
+
+    asyncio.run(scenario())
+    assert len(control.invocations) == 2
+    assert len({call["execution_id"] for call in control.invocations}) == 1
+    assert len({call["id"] for call in control.invocations}) == 2
+
+
+def test_no_local_strategy_skips_recovery_handshake() -> None:
+    control = Control()
+    with control.supervisor() as sdk:
+
+        @sdk.agent
+        def worker() -> str:
+            return sdk.recover("infer", lambda _: "healthy", options=RecoveryOptions(retry=False))
+
+        assert worker() == "healthy"
+        assert not control.invocations
