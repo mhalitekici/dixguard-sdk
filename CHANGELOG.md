@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0.dev1 (unpublished Phase 4 candidate)
+
+- Run policy-authorized retry, provider fallback, and context recovery in the local SDK.
+- Add separately scoped recovery credentials, bounded attempts, and outcome reporting.
+- Keep recovery opt-in and retain passive support for legacy platforms.
+
 ## 0.3.0.dev1 (unpublished Phase 3 candidate)
 
 - Negotiate bounded diagnostic span fields with Phase 3 platforms.

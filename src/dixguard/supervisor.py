@@ -1,10 +1,11 @@
 """Public client for registering and observing Python agents."""
 
 import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from importlib.metadata import version
+from re import fullmatch
 from threading import Lock
 from time import monotonic
 from types import TracebackType
@@ -19,6 +20,7 @@ from .exceptions import ConfigurationError, RegistrationError, SupervisorClosedE
 from .execution import ExecutionContext
 from .instrumentation import Instrumentation
 from .models import AgentSpec, JSONValue, TelemetryStats, timestamp
+from .recovery import Fallback, Recovery, RecoveryOptions, RecoveryStats
 from .registry import Registry
 from .runtime import Heartbeats, HeartbeatStats
 from .telemetry import Telemetry, wait_timeout
@@ -26,6 +28,7 @@ from .tracing import Span, SpanEvent, TraceContext, Tracer, label
 
 P = ParamSpec("P")
 R = TypeVar("R")
+_DEFAULT_RECOVERY = RecoveryOptions()
 
 
 class Supervisor:
@@ -51,6 +54,7 @@ class Supervisor:
         heartbeat_interval: float | None = 15.0,
         app_version: str | None = None,
         environment: str | None = None,
+        recovery_key: str | None = None,
     ) -> None:
         config = Config.resolve(
             api_key,
@@ -79,6 +83,8 @@ class Supervisor:
                 "App version and environment must be telemetry labels."
             ) from None
         self._runtime_id = str(uuid4())
+        if recovery_key is not None and not fullmatch(r"dgr_[A-Za-z0-9_-]{43}", recovery_key):
+            raise ConfigurationError("Supply a separately issued agent recovery credential.")
         self._started_at = timestamp()
         self._control = Lock()
         self._closed = False
@@ -89,11 +95,15 @@ class Supervisor:
         heartbeat_client = None
         telemetry = None
         try:
-            self._project_id, connection = self._client.connection()
+            self._project_id, connection = self._client.connection(
+                recovery=recovery_key is not None
+            )
             offered = connection.get("capabilities")
             self._capabilities = (
                 frozenset(
-                    name for name in ("spans", "heartbeat", "failure_details") if name in offered
+                    name
+                    for name in ("spans", "heartbeat", "failure_details", "recovery_v1")
+                    if name in offered
                 )
                 if connection.get("protocol_version") == 2 and isinstance(offered, list)
                 else frozenset()
@@ -138,6 +148,11 @@ class Supervisor:
                 heartbeat_client.close()
             raise
         self._telemetry = telemetry
+        self._recovery = Recovery(
+            self._client,
+            self._runtime_id,
+            recovery_key if "recovery_v1" in self._capabilities else None,
+        )
         self._tracer = Tracer(
             self._runtime_id,
             self._emit_span,
@@ -180,6 +195,56 @@ class Supervisor:
         with self._control:
             self._require_open()
             return self._client.validate_connection()
+
+    def recover(
+        self,
+        operation: str,
+        primary: Callable[[float], R],
+        *,
+        options: RecoveryOptions = _DEFAULT_RECOVERY,
+        fallback: Fallback[R] | None = None,
+        reduce_context: Callable[[float], R] | None = None,
+        verify: Callable[[R], bool] | None = None,
+    ) -> R:
+        """Invoke a deadline-aware local callback with optional inline recovery."""
+        return self._recovery.invoke(
+            self._context.active_execution,
+            operation,
+            primary,
+            options,
+            fallback,
+            reduce_context,
+            verify,
+        )
+
+    async def recover_async(
+        self,
+        operation: str,
+        primary: Callable[[float], Awaitable[R]],
+        *,
+        options: RecoveryOptions = _DEFAULT_RECOVERY,
+        fallback: Fallback[Awaitable[R]] | None = None,
+        reduce_context: Callable[[float], Awaitable[R]] | None = None,
+        verify: Callable[[R], bool] | None = None,
+    ) -> R:
+        """Invoke an asynchronous operation with cancellable recovery attempts."""
+        return await self._recovery.invoke_async(
+            self._context.active_execution,
+            operation,
+            primary,
+            options,
+            fallback,
+            reduce_context,
+            verify,
+        )
+
+    @property
+    def recovery_stats(self) -> RecoveryStats:
+        return self._recovery.stats()
+
+    def disable_recovery(self) -> None:
+        """Prevent new recovery attempts for this Supervisor lifetime."""
+        self._recovery.disable()
 
     @overload
     def agent(
@@ -290,6 +355,7 @@ class Supervisor:
         budget = wait_timeout(timeout, self._shutdown_timeout)
         with self._control:
             self._closed = True
+            self.disable_recovery()
             if self._heartbeat:
                 self._heartbeat.start_shutdown()
             self._telemetry.start_shutdown()

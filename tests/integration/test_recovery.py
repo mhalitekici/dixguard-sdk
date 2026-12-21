@@ -1,0 +1,241 @@
+import asyncio
+from collections.abc import Awaitable
+from typing import Any
+
+import httpx
+import pytest
+
+from dixguard import Fallback, RecoveryFailure, RecoveryOptions, Supervisor
+
+KEY = "dgr_" + "a" * 43
+SAFE = RecoveryOptions(retry_safe=True)
+
+
+class Control:
+    def __init__(self) -> None:
+        self.offered = True
+        self.strategy = "RETRY_WITH_BACKOFF"
+        self.provider: str | None = None
+        self.bad_claim = False
+        self.lost_claim = False
+        self.lost_outcome = False
+        self.wait_ms = 0
+        self.proposals: list[dict[str, Any]] = []
+        self.outcomes: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        import json
+
+        assert b"sensitive" not in request.content
+        path = request.url.path
+        if path == "/v1/connection":
+            capabilities = (
+                ["recovery_v1"]
+                if self.offered and request.headers.get("X-DixGuard-Recovery") == "1"
+                else []
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "project_id": "project",
+                    "protocol_version": 2,
+                    "capabilities": capabilities,
+                },
+            )
+        if path == "/v1/agents":
+            return httpx.Response(200, json={"agent_id": "agent"})
+        if path == "/v1/events":
+            assert request.headers["Authorization"] != "Bearer " + KEY
+            return httpx.Response(204)
+        assert request.headers["Authorization"] == "Bearer " + KEY
+        body = json.loads(request.content)
+        if path == "/v2/recovery/runs":
+            return httpx.Response(201, json={"id": body["id"]})
+        if path.endswith("/attempts"):
+            self.proposals.append(body)
+            return httpx.Response(
+                201,
+                json={
+                    "status": "AUTHORIZED",
+                    "id": body["id"],
+                    "strategy": self.strategy,
+                    "provider": self.provider,
+                    "wait_ms": self.wait_ms,
+                },
+            )
+        if path.endswith("/claim"):
+            if self.lost_claim:
+                raise httpx.ReadTimeout("simulated lost claim")
+            return httpx.Response(
+                200,
+                json={
+                    "granted": not self.bad_claim,
+                    "id": path.split("/")[-2],
+                    "strategy": self.strategy,
+                    "provider": self.provider,
+                    "remaining_ms": 2000,
+                },
+            )
+        if path.endswith("/outcome"):
+            self.outcomes.append(body)
+            if self.lost_outcome:
+                raise httpx.ReadTimeout("simulated lost outcome")
+        return httpx.Response(204)
+
+    def supervisor(self) -> Supervisor:
+        return Supervisor(
+            "telemetry", "http://localhost", recovery_key=KEY, transport=httpx.MockTransport(self)
+        )
+
+
+def test_sync_retry_verifies_and_preserves_input_privacy() -> None:
+    control = Control()
+    calls = 0
+
+    def provider(timeout: float) -> str:
+        assert timeout > 0
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            response = httpx.Response(
+                429,
+                headers={"Retry-After": "0"},
+                request=httpx.Request("POST", "https://provider.invalid"),
+            )
+            raise httpx.HTTPStatusError(
+                "sensitive exception", request=response.request, response=response
+            )
+        return "sensitive output"
+
+    with control.supervisor() as sdk:
+
+        @sdk.agent
+        def worker() -> str:
+            return sdk.recover("infer", provider, options=SAFE, verify=lambda value: bool(value))
+
+        assert worker() == "sensitive output"
+        assert sdk.recovery_stats.succeeded == 1
+        assert sdk.recovery_stats.attempted == 2
+    assert [row["failure"] for row in control.proposals] == ["RATE_LIMIT", "RATE_LIMIT"]
+    assert [row["verification"] for row in control.outcomes] == [
+        "callback_failed",
+        "validated_result",
+    ]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "legacy",
+        "disabled",
+        "unsafe",
+        "revoked",
+        "lost_claim",
+        "lost_outcome",
+        "budget",
+        "exhausted",
+    ],
+)
+def test_stops_without_replaying_original_failure(reason: str) -> None:
+    control = Control()
+    control.offered = reason != "legacy"
+    control.bad_claim = reason == "revoked"
+    control.lost_claim = reason == "lost_claim"
+    control.lost_outcome = reason == "lost_outcome"
+    control.wait_ms = 10000 if reason == "budget" else 0
+    calls = 0
+    original = TimeoutError("sensitive original")
+
+    def provider(_timeout: float) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise original
+        raise RecoveryFailure("TIMEOUT")
+
+    with control.supervisor() as sdk:
+        if reason == "disabled":
+            sdk.disable_recovery()
+
+        @sdk.agent
+        def worker() -> str:
+            options = RecoveryOptions(retry_safe=reason != "unsafe")
+            return sdk.recover("infer", provider, options=options)
+
+        with pytest.raises(TimeoutError) as error:
+            worker()
+        assert error.value is original
+        assert calls == {"exhausted": 3, "lost_outcome": 2}.get(reason, 1)
+        assert sdk.recovery_stats.unconfirmed == int(reason in {"lost_claim", "lost_outcome"})
+
+
+@pytest.mark.parametrize("mode", ["switch", "reduce", "unapproved", "invalid_result", "cancelled"])
+def test_async_recovery(mode: str) -> None:
+    control = Control()
+    control.strategy = "REDUCE_CONTEXT" if mode == "reduce" else "SWITCH_PROVIDER"
+    control.provider = "foreign" if mode == "unapproved" else "backup" if mode != "reduce" else None
+    original = RecoveryFailure(
+        "TOKEN_LIMIT_EXCEEDED" if mode == "reduce" else "PROVIDER_UNAVAILABLE"
+    )
+
+    async def scenario() -> None:
+        calls = 0
+        started = asyncio.Event()
+
+        async def provider(_timeout: float) -> str:
+            raise original
+
+        async def fallback(timeout: float) -> str:
+            nonlocal calls
+            assert timeout > 0
+            calls += 1
+            started.set()
+            if mode == "cancelled":
+                await asyncio.Event().wait()
+            return "sensitive output"
+
+        with control.supervisor() as sdk:
+
+            @sdk.agent
+            async def worker() -> str:
+                alternative: Fallback[Awaitable[str]] = Fallback("backup", fallback, 2)
+                return await sdk.recover_async(
+                    "infer",
+                    provider,
+                    options=SAFE,
+                    fallback=alternative,
+                    reduce_context=fallback,
+                    verify=lambda _: mode != "invalid_result",
+                )
+
+            if mode == "cancelled":
+                task = asyncio.create_task(worker())
+                await asyncio.wait_for(started.wait(), timeout=2)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert sdk.recovery_stats.cancelled == 1
+            elif mode in {"unapproved", "invalid_result"}:
+                with pytest.raises(RecoveryFailure) as error:
+                    await worker()
+                assert error.value is original
+                assert calls == (0 if mode == "unapproved" else 2)
+            else:
+                assert await worker() == "sensitive output" and calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_healthy_call_and_invalid_options() -> None:
+    control = Control()
+    with control.supervisor() as sdk:
+
+        @sdk.agent
+        def worker() -> str:
+            return sdk.recover("infer", lambda _timeout: "ok", options=SAFE)
+
+        assert worker() == "ok" and not control.proposals
+    with pytest.raises(ValueError):
+        RecoveryOptions(max_attempts=6)
+    with pytest.raises(ValueError):
+        Fallback("backup", lambda _: "ok", -1)

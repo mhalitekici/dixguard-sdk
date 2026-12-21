@@ -14,7 +14,7 @@ from uuid import uuid4
 from .models import timestamp
 
 _LABEL = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/@+ -]{0,127}")
-_CREDENTIAL = re.compile(r"dgs?_[A-Za-z0-9_-]{32,}")
+_CREDENTIAL = re.compile(r"dg[rs]?_[A-Za-z0-9_-]{32,}")
 _TRACEPARENT = re.compile(r"00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})")
 
 

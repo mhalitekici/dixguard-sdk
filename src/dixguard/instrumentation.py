@@ -71,7 +71,7 @@ class Instrumentation:
             else nullcontext()
         )
         try:
-            with trace:
+            with trace, self._context.execution(agent.agent_id, execution_id):
                 yield
         except BaseException as error:
             status = failure_status(error)

@@ -1,0 +1,429 @@
+"""Opt-in inline execution of locally registered recovery capabilities."""
+
+import asyncio
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from math import ceil, isfinite
+from threading import Event, Lock
+from time import monotonic
+from typing import Any, Generic, Literal, TypeVar
+from uuid import uuid4
+
+import httpx
+
+from .client import Client
+from .execution import ActiveExecution
+from .tracing import label
+
+R = TypeVar("R")
+FailureCategory = Literal[
+    "RATE_LIMIT",
+    "TIMEOUT",
+    "PROVIDER_UNAVAILABLE",
+    "TOKEN_LIMIT_EXCEEDED",
+    "AUTHENTICATION_ERROR",
+    "AUTHORIZATION_ERROR",
+    "UNKNOWN",
+]
+_STATUSES: dict[int, FailureCategory] = {
+    401: "AUTHENTICATION_ERROR",
+    403: "AUTHORIZATION_ERROR",
+    408: "TIMEOUT",
+    429: "RATE_LIMIT",
+    500: "PROVIDER_UNAVAILABLE",
+    502: "PROVIDER_UNAVAILABLE",
+    503: "PROVIDER_UNAVAILABLE",
+    504: "TIMEOUT",
+}
+
+
+class RecoveryFailure(Exception):
+    """Report a known provider failure without sending application data."""
+
+    def __init__(self, category: FailureCategory, *, retry_after: float = 0.0) -> None:
+        super().__init__(category)
+        self.category = category
+        self.retry_after = retry_after
+
+
+def _failure(error: Exception) -> tuple[FailureCategory, int]:
+    retry_after = 0.0
+    if isinstance(error, RecoveryFailure):
+        category, retry_after = error.category, error.retry_after
+    elif isinstance(error, httpx.HTTPStatusError):
+        category = _STATUSES.get(error.response.status_code, "UNKNOWN")
+        raw = error.response.headers.get("Retry-After", "")
+        if 0 < len(raw) <= 64:
+            try:
+                if raw.isascii() and raw.isdecimal():
+                    retry_after = float(raw)
+                else:
+                    retry_after = (
+                        parsedate_to_datetime(raw) - datetime.now(timezone.utc)
+                    ).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                pass
+    elif isinstance(error, (httpx.TimeoutException, TimeoutError)):
+        category = "TIMEOUT"
+    else:
+        category = "UNKNOWN"
+    if not isfinite(retry_after):
+        retry_after = 30.001
+    return category, ceil(min(30.001, max(0.0, retry_after)) * 1000)
+
+
+@dataclass(frozen=True)
+class RecoveryOptions:
+    retry_safe: bool = False
+    retry: bool = True
+    max_attempts: int = 2
+    budget_seconds: float = 5.0
+    primary_timeout: float = 30.0
+
+    def __post_init__(self) -> None:
+        if type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 5:
+            raise ValueError("Recovery attempts must be between 1 and 5.")
+        if not 0.25 <= self.budget_seconds <= 30 or not 0.01 <= self.primary_timeout <= 115:
+            raise ValueError("Recovery and primary deadlines are outside the allowed range.")
+
+
+@dataclass(frozen=True)
+class Fallback(Generic[R]):
+    provider: str
+    callback: Callable[[float], R]
+    cost_units: int
+
+    def __post_init__(self) -> None:
+        if len(label(self.provider)) > 64 or not callable(self.callback):
+            raise ValueError("Supply a bounded provider ID and a local callback.")
+        if type(self.cost_units) is not int or not 0 <= self.cost_units <= 1_000_000:
+            raise ValueError("Fallback costs must be bounded integer units.")
+
+
+@dataclass(frozen=True)
+class RecoveryStats:
+    attempted: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    rejected: int = 0
+    cancelled: int = 0
+    unconfirmed: int = 0
+
+
+class _Callbacks(Generic[R]):
+    def __init__(
+        self,
+        primary: Callable[[float], R],
+        options: RecoveryOptions,
+        fallback: Fallback[R] | None,
+        reduce_context: Callable[[float], R] | None,
+    ) -> None:
+        self.fallback = fallback
+        self.callbacks = {}
+        if options.retry:
+            self.callbacks["RETRY_WITH_BACKOFF"] = primary
+        if fallback:
+            self.callbacks["SWITCH_PROVIDER"] = fallback.callback
+        if reduce_context is not None:
+            self.callbacks["REDUCE_CONTEXT"] = reduce_context
+
+
+class Recovery:
+    def __init__(self, client: Client, runtime_id: str, key: str | None) -> None:
+        self._client = client
+        self._runtime_id = runtime_id
+        self._key = key
+        self._disabled = Event()
+        self._counts: Counter[str] = Counter()
+        self._lock = Lock()
+
+    def disable(self) -> None:
+        self._disabled.set()
+
+    def stats(self) -> RecoveryStats:
+        with self._lock:
+            return RecoveryStats(**self._counts)
+
+    def _count(self, field: str) -> None:
+        with self._lock:
+            self._counts[field] += 1
+
+    def _request(
+        self, path: str, body: dict[str, object], deadline: float
+    ) -> dict[str, Any] | None:
+        remaining = min(0.5, deadline - monotonic())
+        if self._key is None or remaining <= 0:
+            return None
+        return self._client.recovery(path, body, self._key, remaining)
+
+    async def _async_request(
+        self, path: str, body: dict[str, object], deadline: float
+    ) -> dict[str, Any] | None:
+        remaining = min(0.5, deadline - monotonic())
+        if remaining <= 0:
+            return None
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._request, path, body, deadline), timeout=remaining
+            )
+        except asyncio.TimeoutError:
+            return None
+
+    def _opening(
+        self,
+        active: ActiveExecution | None,
+        operation: str,
+        options: RecoveryOptions,
+        callbacks: _Callbacks[R],
+    ) -> dict[str, object] | None:
+        if active is None or not active.active or self._key is None or self._disabled.is_set():
+            return None
+        if len(label(operation)) > 64:
+            raise ValueError("Recovery operation IDs must be at most 64 characters.")
+        return {
+            "id": str(uuid4()),
+            "agent_id": active.agent_id,
+            "runtime_id": self._runtime_id,
+            "execution_id": active.execution_id,
+            "operation": operation,
+            "retry_safe": options.retry_safe,
+            "strategies": list(callbacks.callbacks),
+            "provider": callbacks.fallback.provider if callbacks.fallback else None,
+            "fallback_cost_units": callbacks.fallback.cost_units if callbacks.fallback else 0,
+            "max_attempts": options.max_attempts,
+            "budget_ms": int(options.budget_seconds * 1000),
+        }
+
+    def _authorized(
+        self,
+        action: str,
+        proposal: dict[str, Any] | None,
+        callbacks: _Callbacks[R],
+    ) -> tuple[Callable[[float], R], float] | None:
+        if (
+            proposal is None
+            or proposal.get("status") != "AUTHORIZED"
+            or proposal.get("id") != action
+            or type(proposal.get("wait_ms")) is not int
+            or not 0 <= proposal["wait_ms"] <= 30000
+        ):
+            self._count("rejected")
+            return None
+        strategy = proposal.get("strategy")
+        if not isinstance(strategy, str) or strategy not in callbacks.callbacks:
+            return None
+        if strategy == "SWITCH_PROVIDER" and (
+            callbacks.fallback is None or proposal.get("provider") != callbacks.fallback.provider
+        ):
+            return None
+        return callbacks.callbacks[strategy], proposal["wait_ms"] / 1000
+
+    def _remaining(
+        self,
+        claim: dict[str, Any] | None,
+        action_id: str,
+        proposal: dict[str, Any],
+        sent_at: float,
+        deadline: float,
+    ) -> float:
+        if (
+            self._disabled.is_set()
+            or claim is None
+            or claim.get("granted") is not True
+            or claim.get("id") != action_id
+            or claim.get("strategy") != proposal["strategy"]
+            or claim.get("provider") != proposal.get("provider")
+            or type(claim.get("remaining_ms")) is not int
+        ):
+            self._count("unconfirmed" if claim is None else "rejected")
+            return 0
+        return min(deadline, sent_at + min(30000, claim["remaining_ms"]) / 1000) - monotonic()
+
+    def _report(self, status: str, confirmed: bool) -> None:
+        self._count(
+            {"SUCCEEDED": "succeeded", "FAILED": "failed", "CANCELLED": "cancelled"}[status]
+        )
+        if not confirmed:
+            self._count("unconfirmed")
+
+    def invoke(
+        self,
+        active: ActiveExecution | None,
+        operation: str,
+        primary: Callable[[float], R],
+        options: RecoveryOptions,
+        fallback: Fallback[R] | None,
+        reduce_context: Callable[[float], R] | None,
+        verify: Callable[[R], bool] | None,
+    ) -> R:
+        callbacks = _Callbacks(primary, options, fallback, reduce_context)
+        opening = self._opening(active, operation, options, callbacks)
+        if active is None or opening is None:
+            return primary(options.primary_timeout)
+        opened = self._request("runs", opening, monotonic() + 0.5)
+        if opened is None or opened.get("id") != opening["id"]:
+            return primary(options.primary_timeout)
+        run = f"runs/{opening['id']}"
+        try:
+            try:
+                return primary(options.primary_timeout)
+            except Exception as original:
+                return self._retry(active, run, original, callbacks, options, verify)
+        finally:
+            self._request(f"{run}/close", {}, monotonic() + 0.25)
+
+    def _retry(
+        self,
+        active: ActiveExecution,
+        run: str,
+        original: Exception,
+        callbacks: _Callbacks[R],
+        options: RecoveryOptions,
+        verify: Callable[[R], bool] | None,
+    ) -> R:
+        deadline = monotonic() + options.budget_seconds
+        failure = original
+        for number in range(1, options.max_attempts + 1):
+            if not active.active or self._disabled.is_set() or monotonic() >= deadline:
+                break
+            action = str(uuid4())
+            category, delay = _failure(failure)
+            proposal = self._request(
+                f"{run}/attempts",
+                {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
+                deadline,
+            )
+            approved = self._authorized(action, proposal, callbacks)
+            if proposal is None or approved is None or not options.retry_safe:
+                break
+            callback, delay_seconds = approved
+            if monotonic() + delay_seconds >= deadline or self._disabled.wait(delay_seconds):
+                break
+            path = f"{run}/attempts/{action}"
+            sent_at = monotonic()
+            granted = self._request(f"{path}/claim", {}, deadline)
+            remaining = self._remaining(granted, action, proposal, sent_at, deadline)
+            if not active.active or remaining <= 0:
+                break
+            self._count("attempted")
+            try:
+                value = callback(remaining)
+                if verify is not None and not verify(value):
+                    raise RecoveryFailure("UNKNOWN")
+            except Exception as error:
+                failure = error
+                status, evidence = "FAILED", "callback_failed"
+            except BaseException:
+                confirmed = self._request(
+                    f"{path}/outcome",
+                    {"status": "CANCELLED", "verification": "cancelled"},
+                    deadline,
+                )
+                self._report("CANCELLED", confirmed is not None)
+                raise
+            else:
+                status = "SUCCEEDED"
+                evidence = "successful_return" if verify is None else "validated_result"
+            confirmed = self._request(
+                f"{path}/outcome", {"status": status, "verification": evidence}, deadline
+            )
+            self._report(status, confirmed is not None)
+            if status == "SUCCEEDED":
+                return value
+            if confirmed is None:
+                break
+        raise original
+
+    async def invoke_async(
+        self,
+        active: ActiveExecution | None,
+        operation: str,
+        primary: Callable[[float], Awaitable[R]],
+        options: RecoveryOptions,
+        fallback: Fallback[Awaitable[R]] | None,
+        reduce_context: Callable[[float], Awaitable[R]] | None,
+        verify: Callable[[R], bool] | None,
+    ) -> R:
+        callbacks = _Callbacks(primary, options, fallback, reduce_context)
+        opening = self._opening(active, operation, options, callbacks)
+        if active is None or opening is None:
+            return await primary(options.primary_timeout)
+        opened = await self._async_request("runs", opening, monotonic() + 0.5)
+        if opened is None or opened.get("id") != opening["id"]:
+            return await primary(options.primary_timeout)
+        run = f"runs/{opening['id']}"
+        try:
+            try:
+                return await primary(options.primary_timeout)
+            except Exception as original:
+                return await self._retry_async(active, run, original, callbacks, options, verify)
+        finally:
+            await self._async_request(f"{run}/close", {}, monotonic() + 0.25)
+
+    async def _retry_async(
+        self,
+        active: ActiveExecution,
+        run: str,
+        original: Exception,
+        callbacks: _Callbacks[Awaitable[R]],
+        options: RecoveryOptions,
+        verify: Callable[[R], bool] | None,
+    ) -> R:
+        deadline = monotonic() + options.budget_seconds
+        failure = original
+        for number in range(1, options.max_attempts + 1):
+            if not active.active or self._disabled.is_set() or monotonic() >= deadline:
+                break
+            action = str(uuid4())
+            category, delay = _failure(failure)
+            proposal = await self._async_request(
+                f"{run}/attempts",
+                {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
+                deadline,
+            )
+            approved = self._authorized(action, proposal, callbacks)
+            if proposal is None or approved is None or not options.retry_safe:
+                break
+            callback, delay_seconds = approved
+            if monotonic() + delay_seconds >= deadline:
+                break
+            await asyncio.sleep(delay_seconds)
+            if not active.active or self._disabled.is_set():
+                break
+            path = f"{run}/attempts/{action}"
+            sent_at = monotonic()
+            granted = await self._async_request(f"{path}/claim", {}, deadline)
+            remaining = self._remaining(granted, action, proposal, sent_at, deadline)
+            if not active.active or remaining <= 0:
+                break
+            self._count("attempted")
+            try:
+                value = await asyncio.wait_for(callback(remaining), timeout=remaining)
+                if verify is not None and not verify(value):
+                    raise RecoveryFailure("UNKNOWN")
+            except Exception as error:
+                failure = error
+                status, evidence = "FAILED", "callback_failed"
+            except asyncio.CancelledError:
+                confirmed = await self._async_request(
+                    f"{path}/outcome",
+                    {"status": "CANCELLED", "verification": "cancelled"},
+                    deadline,
+                )
+                self._report("CANCELLED", confirmed is not None)
+                raise
+            else:
+                status = "SUCCEEDED"
+                evidence = "successful_return" if verify is None else "validated_result"
+            confirmed = await self._async_request(
+                f"{path}/outcome", {"status": status, "verification": evidence}, deadline
+            )
+            self._report(status, confirmed is not None)
+            if status == "SUCCEEDED":
+                return value
+            if confirmed is None:
+                break
+        raise original

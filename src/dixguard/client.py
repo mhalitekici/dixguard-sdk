@@ -79,11 +79,14 @@ class Client:
     def validate_connection(self) -> str:
         return self.connection()[0]
 
-    def connection(self) -> tuple[str, dict[str, Any]]:
+    def connection(self, *, recovery: bool = False) -> tuple[str, dict[str, Any]]:
         try:
+            headers = {"X-DixGuard-Protocol": "2", "X-DixGuard-Diagnostics": "1"}
+            if recovery:
+                headers["X-DixGuard-Recovery"] = "1"
             response = self._http.get(
                 "/v1/connection",
-                headers={"X-DixGuard-Protocol": "2", "X-DixGuard-Diagnostics": "1"},
+                headers=headers,
             )
         except httpx.TimeoutException:
             message = "DixGuard connection validation timed out."
@@ -131,6 +134,22 @@ class Client:
 
     def heartbeat(self, data: dict[str, object]) -> None:
         self._send("/v2/heartbeats", data, expected_status=204)
+
+    def recovery(
+        self, path: str, data: dict[str, object], key: str, timeout: float
+    ) -> dict[str, Any] | None:
+        try:
+            response = self._http.post(
+                f"/v2/recovery/{path}", json=data, auth=BearerAuth(key), timeout=timeout
+            )
+            if not response.is_success:
+                return None
+            if response.status_code == 204:
+                return {}
+            body: Any = response.json()
+            return dict(body) if isinstance(body, dict) else None
+        except (httpx.HTTPError, ValueError, RuntimeError, RecursionError):
+            return None
 
     def _send(
         self, path: str, data: dict[str, object], *, expected_status: int | None = None
