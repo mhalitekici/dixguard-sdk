@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from collections import Counter
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -26,7 +27,7 @@ def verify(python: Path) -> None:
             (
                 "import importlib.metadata, pathlib, runpy, sys, dixguard; "
                 "assert sys.prefix != sys.base_prefix, 'Use a virtual environment interpreter'; "
-                "assert importlib.metadata.version('dixguard') == '0.2.0'; "
+                "assert importlib.metadata.version('dixguard') == sys.argv[3]; "
                 "assert pathlib.Path(dixguard.__file__).is_relative_to(sys.prefix); "
                 "sys.path.append(sys.argv[1]); "
                 "runpy.run_module(sys.argv[2], run_name='__main__')"
@@ -39,7 +40,7 @@ def verify(python: Path) -> None:
             ("examples.failure_demo.main", "Application handled LookupError"),
         ):
             result = subprocess.run(
-                [*command, module],
+                [*command, module, version("dixguard")],
                 cwd=working_dir,
                 env=env,
                 check=True,

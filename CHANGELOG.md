@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0.dev1 (unpublished Phase 3 candidate)
 
 - Negotiate bounded diagnostic span fields with Phase 3 platforms.
 - Report optional HTTP status, failure origin, validation and retry hints, and actual retry counts.
 - Preserve existing telemetry payloads when optional diagnostics are unavailable.
+- Give Phase 3 candidates a distinct development version and record the Git commit and
+  SHA-256 digests of the wheel and source distribution.
 
 ## 0.2.0
 

@@ -5,7 +5,7 @@ self-healing platform. The SDK registers explicitly selected Python callables
 with an authenticated API and reports execution timings, completion,
 failures, and cancellations.
 
-Version 0.2.0 supports synchronous functions, coroutine functions, callable
+The Phase 3 development SDK supports synchronous functions, coroutine functions, callable
 objects, replica heartbeats, and explicitly instrumented distributed traces.
 Use the self-hosted DixGuard platform to inspect runtime connectivity, execution
 outcomes, and reported LLM and tool telemetry.
@@ -33,11 +33,11 @@ built wheel.
 
 ```bash
 python -m pip install .
-python -m pip install dist/dixguard-0.2.0-py3-none-any.whl
+python -m pip install dist/candidate/dixguard-0.3.0.dev1-py3-none-any.whl
 ```
 
 `pip install dixguard` currently installs legacy SDK 0.1.1. Install the local
-wheel to use Phase 2 features.
+wheel to use heartbeat, trace and optional diagnostic features.
 
 ## Configuration
 
@@ -187,9 +187,23 @@ python -m ruff check .
 python -m ruff format --check .
 python -m mypy
 python -m pytest
-python -m build
-python -m twine check --strict dist/*
+python scripts/build_candidate.py --ref HEAD --outdir dist/candidate
+python -m twine check --strict dist/candidate/*.whl dist/candidate/*.tar.gz
 ```
+
+The candidate builder archives the selected commit and uses its timestamp
+as `SOURCE_DATE_EPOCH`. Keep `manifest.json` with the wheel and source
+distribution to verify their SHA-256 digests and identify their source commit.
+SDK CI stores that bundle under the tested commit SHA.
+
+The earlier Phase 2 audit candidate and the initial Phase 3 candidate both
+used `0.2.0`. Use the source commit and hashes to identify those preserved
+builds.
+
+| Candidate | Source commit | Wheel SHA-256 | Source SHA-256 |
+| --- | --- | --- | --- |
+| Phase 2 audit | `cdfbde17b0b4f8cdfaafa3de53eed36598bc0ebc` | `581bf42efeb1c4cb20f1afb4c2c1b98c31d5709df0009f40bd81c11f8fcd47c5` | `d7d7bfe7c07a6818cba4f617393338c03c8645210bb12e3151ae103318a62f94` |
+| Initial Phase 3 | `c53111e4a8aff58395f40357994510e941cc6e17` | `33d196ef54208fae5f6c92d0a8db66d4ff2b1208036e7aabf547c5e51ce0c867` | `63f6e2ef60463b3b1bf8350899d8e9b95626d1f4d2a5f3e8c576bcb0c3edee3e` |
 
 The tests include a loopback HTTP server and deterministic mock transports.
 The installation check in `tests/verify_wheel.py` drives all three examples

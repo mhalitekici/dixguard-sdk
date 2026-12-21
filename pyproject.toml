@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "dixguard"
-version = "0.2.0"
+version = "0.3.0.dev1"
 description = "Execution monitoring for explicitly registered Python agents"
 readme = "README.md"
 requires-python = ">=3.10"
