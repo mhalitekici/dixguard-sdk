@@ -194,7 +194,9 @@ python -m twine check --strict dist/candidate/*.whl dist/candidate/*.tar.gz
 The candidate builder archives the selected commit and uses its timestamp
 as `SOURCE_DATE_EPOCH`. Keep `manifest.json` with the wheel and source
 distribution to verify their SHA-256 digests and identify their source commit.
-SDK CI stores that bundle under the tested commit SHA.
+The manifest records the build environment. Wheel ZIP metadata can vary by
+platform, so verify packages against the manifest from their own build. SDK
+CI stores the Linux candidate bundle under the tested commit SHA.
 
 The earlier Phase 2 audit candidate and the initial Phase 3 candidate both
 used `0.2.0`. Use the source commit and hashes to identify those preserved

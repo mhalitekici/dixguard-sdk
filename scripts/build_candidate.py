@@ -4,9 +4,12 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import zlib
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,7 +30,20 @@ def build_candidate(ref: str, output: Path) -> None:
         work = Path(temporary)
         archive, source, dist = work / "source.zip", work / "source", work / "dist"
         subprocess.run(
-            ["git", "archive", "--format=zip", "-o", str(archive), commit], cwd=ROOT, check=True
+            [
+                "git",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.eol=lf",
+                "archive",
+                "--format=zip",
+                "-o",
+                str(archive),
+                commit,
+            ],
+            cwd=ROOT,
+            check=True,
         )
         shutil.unpack_archive(str(archive), str(source))
         subprocess.run(
@@ -43,6 +59,12 @@ def build_candidate(ref: str, output: Path) -> None:
         manifest = {
             "commit": commit,
             "source_date_epoch": int(epoch),
+            "environment": {
+                "system": platform.system(),
+                "python": platform.python_version(),
+                "build": version("build"),
+                "zlib": zlib.ZLIB_RUNTIME_VERSION,
+            },
             "sha256": artifacts,
         }
         output.mkdir(parents=True, exist_ok=True)
