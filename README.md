@@ -1,14 +1,14 @@
 # DixGuard Python SDK
 
-DixGuard is an early-stage Python SDK for a planned AI agent monitoring and
-self-healing platform. The SDK registers explicitly selected Python callables
+DixGuard is a Python SDK for the self-hosted DixGuard platform. The SDK
+registers explicitly selected Python callables
 with an authenticated API and reports execution timings, completion,
 failures, and cancellations.
 
-The Phase 3 development SDK supports synchronous functions, coroutine functions, callable
-objects, replica heartbeats, and explicitly instrumented distributed traces.
-Use the self-hosted DixGuard platform to inspect runtime connectivity, execution
-outcomes, and reported LLM and tool telemetry.
+The SDK supports synchronous functions, coroutine functions, callable
+objects, replica heartbeats, distributed traces, and application-defined
+semantic contracts. Its optional recovery client runs an explicit callback
+after claiming a live authorized action.
 
 ## Current limitations
 
@@ -23,8 +23,8 @@ outcomes, and reported LLM and tool telemetry.
   legacy execution reporting. Check `capabilities` and `heartbeat_stats` after
   connecting. Explicit LLM and tool spans count as dropped when unsupported.
 - **Execution telemetry reports technical outcomes.** A normally returned
-  result can still be incorrect. The SDK does not evaluate results or detect
-  semantic anomalies.
+  result can still be incorrect. [Semantic contracts](docs/semantic.md)
+  check the specific requirements the application declares.
 
 ## Installation
 
@@ -38,6 +38,10 @@ python -m pip install dist/candidate/dixguard-0.7.0.dev1-py3-none-any.whl
 
 `pip install dixguard` currently installs legacy SDK 0.1.1. Install the local
 wheel to use heartbeat, trace and optional diagnostic features.
+
+The Phase 7 platform can receive drop, delivery-failure and pending queue
+counters with negotiated heartbeats. `Supervisor.telemetry_stats` remains
+available locally, including when the backend is unreachable.
 
 ## Configuration
 

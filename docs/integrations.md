@@ -1,8 +1,10 @@
-# Phase 5 SDK integrations
+# SDK framework integrations
 
 Install the base wheel for telemetry and inline recovery. Choose an extra
 for each framework you use. Importing the SDK or adapter classes leaves the
 framework libraries unloaded until a native wrapper needs them.
+See [semantic contracts and handoff policy](semantic.md) for scoped repairs
+and application-owned checkpoint verification.
 
 | Extra | Compatibility | Tested |
 |---|---|---|
