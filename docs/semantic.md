@@ -19,10 +19,13 @@ handoff = Handoff(entities, "entity_extractor", "fact_checker")
 chain = LangChainAdapter(sdk)
 graph = LangGraphAdapter(sdk)
 
+
 def extract(value):
     return extract_entities(chain.semantic.check(request, value, stage="input"))
 
+
 extract_runnable = chain.wrap(RunnableLambda(extract), name="extract")
+
 
 @sdk.agent(name="Fact Checker", framework="langgraph")
 def fact_check(state):
@@ -34,6 +37,7 @@ def fact_check(state):
         budget_seconds=12,
     )
     return {"facts": verify_entities(accepted)}
+
 
 builder.add_node("check", graph.node("check", fact_check))
 ```
