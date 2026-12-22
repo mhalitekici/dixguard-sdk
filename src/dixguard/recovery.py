@@ -1,6 +1,7 @@
 """Opt-in inline execution of locally registered recovery capabilities."""
 
 import asyncio
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -39,6 +40,13 @@ _STATUSES: dict[int, FailureCategory] = {
     504: "TIMEOUT",
 }
 _MAX_LEASE_SECONDS = 120
+_OPERATION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
+
+
+def _operation_id(value: str) -> str:
+    if not isinstance(value, str) or _OPERATION_ID.fullmatch(value) is None:
+        raise ValueError("Invalid recovery operation ID.")
+    return label(value)
 
 
 def _server_deadline(payload: dict[str, Any], field: str, sent_at: float, deadline: float) -> float:
@@ -200,14 +208,12 @@ class Recovery:
             or not callbacks.callbacks
         ):
             return None
-        if len(label(operation)) > 64:
-            raise ValueError("Recovery operation IDs must be at most 64 characters.")
         return {
             "id": str(uuid4()),
             "agent_id": active.agent_id,
             "runtime_id": self._runtime_id,
             "execution_id": active.execution_id,
-            "operation": operation,
+            "operation": _operation_id(operation),
             "retry_safe": options.retry_safe,
             "strategies": list(callbacks.callbacks),
             "provider": callbacks.fallback.provider if callbacks.fallback else None,

@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from dixguard import RecoveryOptions
+from dixguard.adapters.base import Adapter
 from dixguard.adapters.langchain import LangChainAdapter
 from dixguard.adapters.langgraph import LangGraphAdapter
 from dixguard.adapters.openai import OpenAIAdapter
@@ -16,6 +17,25 @@ def spans(backend: Backend) -> list[dict[str, Any]]:
     return [
         span for path, body in backend.captured if path == "/v2/spans" for span in body["spans"]
     ]
+
+
+@pytest.mark.parametrize("name", ["invalid\nlabel", "model/label", "x" * 65])
+def test_invalid_operation_ids_are_only_sanitized_for_telemetry(name: str) -> None:
+    with Backend().supervisor(interval=None) as sdk:
+        adapter = Adapter(sdk)
+        options = RecoveryOptions(retry_safe=True)
+
+        def primary(_: float) -> str:
+            return "called"
+
+        async def primary_async(timeout: float) -> str:
+            return primary(timeout)
+
+        assert adapter.operation(name, primary) == "called"
+        with pytest.raises(ValueError, match="Invalid recovery operation ID"):
+            adapter.operation(name, primary, recovery=options)
+        with pytest.raises(ValueError, match="Invalid recovery operation ID"):
+            asyncio.run(adapter.operation_async(name, primary_async, recovery=options))
 
 
 def test_langchain_native_chain_and_tokens() -> None:

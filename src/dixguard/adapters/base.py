@@ -7,7 +7,7 @@ from typing import Any, Literal, TypeVar
 import httpx
 
 from dixguard import Fallback, RecoveryFailure, RecoveryOptions, Span, Supervisor
-from dixguard.recovery import _failure
+from dixguard.recovery import _failure, _operation_id
 from dixguard.tracing import label
 
 R = TypeVar("R")
@@ -140,7 +140,7 @@ class Adapter:
             return observed(passive_timeout)
         try:
             return self.sdk.recover(
-                bounded_label(name),
+                _operation_id(name),
                 observed,
                 options=recovery,
                 fallback=fallback,
@@ -178,7 +178,7 @@ class Adapter:
             return await observed(passive_timeout)
         try:
             return await self.sdk.recover_async(
-                bounded_label(name),
+                _operation_id(name),
                 observed,
                 options=recovery,
                 fallback=fallback,

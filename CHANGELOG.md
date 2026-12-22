@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0.dev2 (unpublished Phase 5 hardening candidate)
+
+- Validate recovery operation IDs independently of telemetry label cleanup.
+
 ## 0.5.0.dev1 (unpublished Phase 5 candidate)
 
 - Wait for a scoped operator decision within the original monotonic recovery budget.

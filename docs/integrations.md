@@ -11,7 +11,7 @@ framework libraries unloaded until a native wrapper needs them.
 | `openai` | `openai>=1.109.1,<2` | 1.109.1 |
 
 ```powershell
-python -m pip install "dixguard[langchain,langgraph,openai] @ file:///absolute/path/dixguard-0.5.0.dev1-py3-none-any.whl"
+python -m pip install "dixguard[langchain,langgraph,openai] @ file:///absolute/path/dixguard-0.5.0.dev2-py3-none-any.whl"
 ```
 
 The platform issues the normal project telemetry key and, separately, an
@@ -77,3 +77,9 @@ original local invocation, deadline, and verified single-use claim still
 apply. A missing, stale or denied approval preserves the original
 application exception. A Phase 4 platform continues to support ordinary
 inline recovery through the existing capability.
+
+With recovery enabled, operation IDs must start with an ASCII letter or
+digit and use up to 64 ASCII letters, digits, underscores, dots, or hyphens.
+Platform credential patterns are rejected. Invalid IDs raise `ValueError`
+before the adapter calls the application or opens a recovery run. Monitoring
+still uses bounded telemetry labels.
