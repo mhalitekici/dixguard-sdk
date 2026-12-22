@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0.dev1 (unpublished Phase 6 candidate)
+
+- Observe application-owned contracts and declared quality evidence without transmitting values.
+- Authorize one local handoff repair through the existing live invocation and approval flow.
+
 ## 0.5.0.dev2 (unpublished Phase 5 hardening candidate)
 
 - Validate recovery operation IDs independently of telemetry label cleanup.

@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import httpx
 
+from ._semantic_failure import SemanticFailure
 from .client import Client
 from .execution import ActiveExecution
 from .tracing import failure_status, label
@@ -93,6 +94,13 @@ def _failure(error: Exception) -> tuple[FailureCategory, int]:
     return category, ceil(min(30.001, max(0.0, retry_after)) * 1000)
 
 
+def _attempt(action: str, number: int, failure: Exception, *, handoff: bool) -> dict[str, object]:
+    if handoff and isinstance(failure, SemanticFailure) and (semantic := failure._attempt()):
+        return {"id": action, "number": number, "failure": "SEMANTIC_CONTRACT", **semantic}
+    category, delay = _failure(failure)
+    return {"id": action, "number": number, "failure": category, "retry_after_ms": delay}
+
+
 @dataclass(frozen=True)
 class RecoveryOptions:
     retry_safe: bool = False
@@ -138,6 +146,7 @@ class _Callbacks(Generic[R]):
         options: RecoveryOptions,
         fallback: Fallback[R] | None,
         reduce_context: Callable[[float], R] | None,
+        repair: Callable[[float], R] | None,
     ) -> None:
         self.fallback = fallback
         self.callbacks = {}
@@ -147,6 +156,8 @@ class _Callbacks(Generic[R]):
             self.callbacks["SWITCH_PROVIDER"] = fallback.callback
         if reduce_context is not None:
             self.callbacks["REDUCE_CONTEXT"] = reduce_context
+        if repair is not None:
+            self.callbacks["REPAIR_HANDOFF"] = repair
 
 
 class Recovery:
@@ -332,8 +343,10 @@ class Recovery:
         fallback: Fallback[R] | None,
         reduce_context: Callable[[float], R] | None,
         verify: Callable[[R], bool] | None,
+        *,
+        repair: Callable[[float], R] | None = None,
     ) -> R:
-        callbacks = _Callbacks(primary, options, fallback, reduce_context)
+        callbacks = _Callbacks(primary, options, fallback, reduce_context, repair)
         opening = self._opening(active, operation, options, callbacks)
         if active is None or opening is None:
             return primary(options.primary_timeout)
@@ -371,11 +384,10 @@ class Recovery:
             if not active.active or self._disabled.is_set() or monotonic() >= deadline:
                 break
             action = str(uuid4())
-            category, delay = _failure(failure)
             sent_at = monotonic()
             proposal = self._request(
                 f"{run}/attempts",
-                {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
+                _attempt(action, number, failure, handoff="REPAIR_HANDOFF" in callbacks.callbacks),
                 deadline,
             )
             path = f"{run}/attempts/{action}"
@@ -394,11 +406,14 @@ class Recovery:
             remaining = self._remaining(granted, action, proposal, sent_at, deadline)
             if not active.active or remaining <= 0:
                 break
+            repair_deadline = min(deadline, monotonic() + remaining)
             self._count("attempted")
             try:
                 value = callback(remaining)
                 if verify is not None and not verify(value):
                     raise RecoveryFailure("UNKNOWN")
+                if proposal["strategy"] == "REPAIR_HANDOFF" and monotonic() >= repair_deadline:
+                    raise RecoveryFailure("TIMEOUT")
             except Exception as error:
                 if failure_status(error) == "cancelled":
                     self._request(
@@ -439,8 +454,10 @@ class Recovery:
         fallback: Fallback[Awaitable[R]] | None,
         reduce_context: Callable[[float], Awaitable[R]] | None,
         verify: Callable[[R], bool] | None,
+        *,
+        repair: Callable[[float], Awaitable[R]] | None = None,
     ) -> R:
-        callbacks = _Callbacks(primary, options, fallback, reduce_context)
+        callbacks = _Callbacks(primary, options, fallback, reduce_context, repair)
         opening = self._opening(active, operation, options, callbacks)
         if active is None or opening is None:
             return await primary(options.primary_timeout)
@@ -478,11 +495,10 @@ class Recovery:
             if not active.active or self._disabled.is_set() or monotonic() >= deadline:
                 break
             action = str(uuid4())
-            category, delay = _failure(failure)
             sent_at = monotonic()
             proposal = await self._async_request(
                 f"{run}/attempts",
-                {"id": action, "number": number, "failure": category, "retry_after_ms": delay},
+                _attempt(action, number, failure, handoff="REPAIR_HANDOFF" in callbacks.callbacks),
                 deadline,
             )
             path = f"{run}/attempts/{action}"
@@ -506,11 +522,14 @@ class Recovery:
             remaining = self._remaining(granted, action, proposal, sent_at, deadline)
             if not active.active or remaining <= 0:
                 break
+            repair_deadline = min(deadline, monotonic() + remaining)
             self._count("attempted")
             try:
                 value = await asyncio.wait_for(callback(remaining), timeout=remaining)
                 if verify is not None and not verify(value):
                     raise RecoveryFailure("UNKNOWN")
+                if proposal["strategy"] == "REPAIR_HANDOFF" and monotonic() >= repair_deadline:
+                    raise RecoveryFailure("TIMEOUT")
             except Exception as error:
                 if failure_status(error) == "cancelled":
                     await self._async_request(

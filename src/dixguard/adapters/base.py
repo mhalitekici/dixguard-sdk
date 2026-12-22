@@ -8,6 +8,7 @@ import httpx
 
 from dixguard import Fallback, RecoveryFailure, RecoveryOptions, Span, Supervisor
 from dixguard.recovery import _failure, _operation_id
+from dixguard.semantic import SemanticMonitor
 from dixguard.tracing import label
 
 R = TypeVar("R")
@@ -74,6 +75,7 @@ def status_failure(error: Exception, span: Span) -> RecoveryFailure | None:
 class Adapter:
     def __init__(self, sdk: Supervisor) -> None:
         self.sdk = sdk
+        self.semantic = SemanticMonitor(sdk)
 
     @contextmanager
     def span(

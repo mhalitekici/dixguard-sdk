@@ -81,7 +81,11 @@ class Client:
 
     def connection(self, *, recovery: bool = False) -> tuple[str, dict[str, Any]]:
         try:
-            headers = {"X-DixGuard-Protocol": "2", "X-DixGuard-Diagnostics": "1"}
+            headers = {
+                "X-DixGuard-Protocol": "2",
+                "X-DixGuard-Diagnostics": "1",
+                "X-DixGuard-Semantic": "1",
+            }
             if recovery:
                 headers["X-DixGuard-Recovery"] = "1"
             response = self._http.get(
