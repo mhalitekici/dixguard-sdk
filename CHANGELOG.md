@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0.dev2 (unpublished Phase 6 candidate)
+
+- Require exact platform handoff authorization for the agent, contract version,
+  source, target, and repair method before starting a semantic repair.
+- Require matching application-owned workflow and revision provenance for
+  checkpoint restoration. Keep that provenance in the application.
+- Apply the same monotonic claim deadline to synchronous and asynchronous
+  repairs, including result validation.
+
 ## 0.6.0.dev1 (unpublished Phase 6 candidate)
 
 - Observe application-owned contracts and declared quality evidence without transmitting values.

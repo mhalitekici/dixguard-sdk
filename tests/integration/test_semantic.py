@@ -5,11 +5,20 @@ from typing import Any
 import httpx
 import pytest
 
-from dixguard import Checkpoint, Contract, Handoff, SemanticFailure, SemanticMonitor
+from dixguard import (
+    Checkpoint,
+    CheckpointProvenance,
+    Contract,
+    Handoff,
+    SemanticFailure,
+    SemanticMonitor,
+    recovery,
+)
 from tests.integration.test_recovery import Control
 
 SCHEMA = Contract("fact_input", "2", {"entities": list}, lambda value: bool(value))
 ROUTE = Handoff(SCHEMA, "extract", "fact_check")
+EXPECTED = CheckpointProvenance("workflow-a", "revision-2")
 
 
 class SemanticControl(Control):
@@ -29,13 +38,14 @@ class SemanticControl(Control):
         if path == "/v1/connection" and self.negotiated:
             assert request.headers["x-dixguard-semantic"] == "1"
             body = reply.json()
-            body["capabilities"].extend(("spans", "semantic_v1", "handoff_repair_v1"))
+            assert request.headers["x-dixguard-handoff-scope"] == "1"
+            body["capabilities"].extend(("spans", "semantic_v1", "handoff_scope_v1"))
             return httpx.Response(200, json=body)
         return reply
 
 
 @pytest.mark.parametrize(
-    "case", ["valid", "invalid", "checkpoint", "stale", "unsafe", "legacy", "lost_claim"]
+    "case", ["valid", "invalid", "checkpoint", "stale", "foreign", "unsafe", "legacy", "lost_claim"]
 )
 def test_repair_only_for_authorized_validated_replacement(case: str) -> None:
     control = SemanticControl(negotiated=case != "legacy")
@@ -51,14 +61,22 @@ def test_repair_only_for_authorized_validated_replacement(case: str) -> None:
     def restore(timeout: float) -> Checkpoint[dict[str, list[str]]]:
         nonlocal calls
         calls += 1
+        provenance = (
+            CheckpointProvenance("workflow-a", "revision-1")
+            if case == "stale"
+            else CheckpointProvenance("workflow-b", "revision-2")
+            if case == "foreign"
+            else EXPECTED
+        )
         return Checkpoint(
             "fact_input",
-            "1" if case == "stale" else "2",
+            "2",
             "extract",
             "fact_check",
             {
                 "entities": ["sensitive checkpoint"],
             },
+            provenance,
         )
 
     with control.supervisor() as sdk:
@@ -70,8 +88,9 @@ def test_repair_only_for_authorized_validated_replacement(case: str) -> None:
                 ROUTE,
                 {"other": ["sensitive input"]},
                 retry_safe=case != "unsafe",
-                recompute=None if case in {"checkpoint", "stale"} else recompute,
-                restore=restore if case in {"checkpoint", "stale"} else None,
+                recompute=None if case in {"checkpoint", "stale", "foreign"} else recompute,
+                restore=restore if case in {"checkpoint", "stale", "foreign"} else None,
+                checkpoint_provenance=EXPECTED,
             )
 
         if case in {"valid", "checkpoint"}:
@@ -91,7 +110,7 @@ def test_repair_only_for_authorized_validated_replacement(case: str) -> None:
         proposal = control.proposals[0]
         assert proposal["semantic"]["reason"] == "missing_required"
         assert any(span["span_id"] == proposal["span_id"] for span in control.spans)
-    if case in {"stale", "invalid"}:
+    if case in {"stale", "foreign", "invalid"}:
         assert control.outcomes == [{"status": "FAILED", "verification": "callback_failed"}]
 
 
@@ -122,6 +141,68 @@ def test_semantic_repair_keeps_native_cancellation() -> None:
     asyncio.run(exercise())
     assert control.claims == 1
     assert control.outcomes == [{"status": "CANCELLED", "verification": "cancelled"}]
+
+
+def test_checkpoint_restore_without_expected_provenance_stays_local() -> None:
+    control = SemanticControl()
+    with control.supervisor() as sdk:
+        monitor = SemanticMonitor(sdk)
+
+        @sdk.agent
+        def worker() -> None:
+            data: dict[str, list[str]] = {}
+            monitor.handoff(
+                ROUTE,
+                data,
+                retry_safe=True,
+                restore=lambda _: Checkpoint(
+                    "fact_input", "2", "extract", "fact_check", {"entities": []}
+                ),
+            )
+
+        with pytest.raises(SemanticFailure):
+            worker()
+    assert control.claims == 0
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_late_repair_completion_never_returns_a_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+    asynchronous: bool,
+) -> None:
+    control = SemanticControl()
+    now = 100.0
+    monkeypatch.setattr(recovery, "monotonic", lambda: now)
+
+    def finish(timeout: float) -> dict[str, list[str]]:
+        nonlocal now
+        now += timeout + 0.01
+        return {"entities": ["local"]}
+
+    with control.supervisor() as sdk:
+        monitor = SemanticMonitor(sdk)
+        pending: dict[str, list[str]] = {}
+        if asynchronous:
+
+            async def finish_async(timeout: float) -> dict[str, list[str]]:
+                return finish(timeout)
+
+            @sdk.agent
+            async def async_worker() -> None:
+                await monitor.handoff_async(ROUTE, pending, retry_safe=True, recompute=finish_async)
+
+            with pytest.raises(SemanticFailure):
+                asyncio.run(async_worker())
+        else:
+
+            @sdk.agent
+            def worker() -> None:
+                monitor.handoff(ROUTE, pending, retry_safe=True, recompute=finish)
+
+            with pytest.raises(SemanticFailure):
+                worker()
+    assert control.claims == 1
+    assert all(outcome["status"] != "SUCCEEDED" for outcome in control.outcomes)
 
 
 def test_version_change_is_an_observation_and_quality_gate_is_distinct() -> None:

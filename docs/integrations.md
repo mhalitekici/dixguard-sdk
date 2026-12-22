@@ -11,7 +11,7 @@ framework libraries unloaded until a native wrapper needs them.
 | `openai` | `openai>=1.109.1,<2` | 1.109.1 |
 
 ```powershell
-python -m pip install "dixguard[langchain,langgraph,openai] @ file:///absolute/path/dixguard-0.6.0.dev1-py3-none-any.whl"
+python -m pip install "dixguard[langchain,langgraph,openai] @ file:///absolute/path/dixguard-0.6.0.dev2-py3-none-any.whl"
 ```
 
 The platform issues the normal project telemetry key and, separately, an

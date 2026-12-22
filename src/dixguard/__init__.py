@@ -13,7 +13,7 @@ from .exceptions import (
 from .models import JSONValue, TelemetryStats
 from .recovery import Fallback, RecoveryFailure, RecoveryOptions, RecoveryStats
 from .runtime import HeartbeatStats
-from .semantic import Checkpoint, Contract, Handoff, SemanticMonitor
+from .semantic import Checkpoint, CheckpointProvenance, Contract, Handoff, SemanticMonitor
 from .supervisor import Supervisor
 from .tracing import Span, TraceContext
 
@@ -21,6 +21,7 @@ __all__ = [
     "AgentConflictError",
     "AuthenticationError",
     "Checkpoint",
+    "CheckpointProvenance",
     "ConfigurationError",
     "Contract",
     "ConnectionValidationError",

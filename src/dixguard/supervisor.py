@@ -109,7 +109,7 @@ class Supervisor:
                         "recovery_v1",
                         "recovery_approval_v1",
                         "semantic_v1",
-                        "handoff_repair_v1",
+                        "handoff_scope_v1",
                     )
                     if name in offered
                 )

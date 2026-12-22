@@ -63,6 +63,18 @@ class Handoff:
 
 
 @dataclass(frozen=True)
+class CheckpointProvenance:
+    """Application-owned workflow and input revision. These labels stay local."""
+
+    workflow: str
+    revision: str
+
+    def __post_init__(self) -> None:
+        _operation_id(self.workflow)
+        _operation_id(self.revision)
+
+
+@dataclass(frozen=True)
 class Checkpoint(Generic[T]):
     """A candidate selected by the application, bound to the expected handoff."""
 
@@ -71,6 +83,7 @@ class Checkpoint(Generic[T]):
     source: str
     target: str
     value: T = field(repr=False)
+    provenance: CheckpointProvenance | None = field(default=None, repr=False)
 
 
 class SemanticMonitor:
@@ -174,18 +187,45 @@ class SemanticMonitor:
             self._record(handoff.contract, "handoff", issue, handoff=handoff, repair=repair)
         return value
 
-    def _checkpoint(self, handoff: Handoff, checkpoint: Checkpoint[T] | None) -> T:
-        if not isinstance(checkpoint, Checkpoint) or (
-            checkpoint.contract_id,
-            checkpoint.contract_version,
-            checkpoint.source,
-            checkpoint.target,
-        ) != (handoff.contract.id, handoff.contract.version, handoff.source, handoff.target):
+    def _checkpoint(
+        self,
+        handoff: Handoff,
+        checkpoint: Checkpoint[T] | None,
+        expected: CheckpointProvenance | None,
+    ) -> T:
+        if (
+            not isinstance(checkpoint, Checkpoint)
+            or (
+                checkpoint.contract_id,
+                checkpoint.contract_version,
+                checkpoint.source,
+                checkpoint.target,
+            )
+            != (handoff.contract.id, handoff.contract.version, handoff.source, handoff.target)
+            or (expected is None or checkpoint.provenance != expected)
+        ):
             self._record(
                 handoff.contract, "handoff", {"reason": "invalid_checkpoint"}, handoff=handoff
             )
             raise ValueError("Invalid checkpoint.")
         return checkpoint.value
+
+    def _repair_mode(
+        self,
+        recompute: bool,
+        restore: bool,
+        retry_safe: bool,
+        expected: CheckpointProvenance | None,
+    ) -> Literal["recompute", "checkpoint"] | None:
+        if recompute and restore:
+            raise ValueError("Select only one handoff repair.")
+        if retry_safe is not True or "handoff_scope_v1" not in self._sdk.capabilities:
+            return None
+        if recompute:
+            return "recompute"
+        if restore and isinstance(expected, CheckpointProvenance):
+            return "checkpoint"
+        return None
 
     def handoff(
         self,
@@ -194,26 +234,30 @@ class SemanticMonitor:
         *,
         recompute: Callable[[float], T] | None = None,
         restore: Callable[[float], Checkpoint[T] | None] | None = None,
+        checkpoint_provenance: CheckpointProvenance | None = None,
         retry_safe: bool = False,
         budget_seconds: float = 5,
     ) -> T:
         """Validate before forwarding. An authorized callback may return a replacement."""
-        if recompute is not None and restore is not None:
-            raise ValueError("Select only one handoff repair.")
-        repair: Literal["recompute", "checkpoint"] | None = (
-            ("recompute" if recompute is not None else "checkpoint")
-            if retry_safe is True and (recompute is not None or restore is not None)
-            else None
+        repair = self._repair_mode(
+            recompute is not None,
+            restore is not None,
+            retry_safe,
+            checkpoint_provenance,
         )
         sdk = self._sdk
-        if repair is None or "handoff_repair_v1" not in sdk.capabilities:
+        if repair is None:
             return self._handoff(contract, value)
 
         def repair_value(timeout: float) -> T:
             candidate = (
                 recompute(timeout)
                 if recompute is not None
-                else self._checkpoint(contract, restore(timeout) if restore is not None else None)
+                else self._checkpoint(
+                    contract,
+                    restore(timeout) if restore is not None else None,
+                    checkpoint_provenance,
+                )
             )
             return self._handoff(contract, candidate)
 
@@ -237,19 +281,19 @@ class SemanticMonitor:
         *,
         recompute: Callable[[float], Awaitable[T]] | None = None,
         restore: Callable[[float], Awaitable[Checkpoint[T] | None]] | None = None,
+        checkpoint_provenance: CheckpointProvenance | None = None,
         retry_safe: bool = False,
         budget_seconds: float = 5,
     ) -> T:
         """Validate a handoff and use an optional cancellable repair callback."""
-        if recompute is not None and restore is not None:
-            raise ValueError("Select only one handoff repair.")
-        repair: Literal["recompute", "checkpoint"] | None = (
-            ("recompute" if recompute is not None else "checkpoint")
-            if retry_safe is True and (recompute is not None or restore is not None)
-            else None
+        repair = self._repair_mode(
+            recompute is not None,
+            restore is not None,
+            retry_safe,
+            checkpoint_provenance,
         )
         sdk = self._sdk
-        if repair is None or "handoff_repair_v1" not in sdk.capabilities:
+        if repair is None:
             return self._handoff(contract, value)
 
         async def primary(_: float) -> T:
@@ -260,7 +304,9 @@ class SemanticMonitor:
                 await recompute(timeout)
                 if recompute is not None
                 else self._checkpoint(
-                    contract, await restore(timeout) if restore is not None else None
+                    contract,
+                    await restore(timeout) if restore is not None else None,
+                    checkpoint_provenance,
                 )
             )
             return self._handoff(contract, candidate)

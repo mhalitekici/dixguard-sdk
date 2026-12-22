@@ -257,14 +257,14 @@ class Recovery:
             return None
         return callbacks.callbacks[strategy], proposal["wait_ms"] / 1000
 
-    def _remaining(
+    def _claim_deadline(
         self,
         claim: dict[str, Any] | None,
         action_id: str,
         proposal: dict[str, Any],
         sent_at: float,
         deadline: float,
-    ) -> float:
+    ) -> float | None:
         if (
             self._disabled.is_set()
             or claim is None
@@ -275,8 +275,8 @@ class Recovery:
             or type(claim.get("remaining_ms")) is not int
         ):
             self._count("unconfirmed" if claim is None else "rejected")
-            return 0
-        return min(deadline, sent_at + min(30000, claim["remaining_ms"]) / 1000) - monotonic()
+            return None
+        return min(deadline, sent_at + min(30000, claim["remaining_ms"]) / 1000)
 
     def _report(self, status: str, confirmed: bool) -> None:
         self._count(
@@ -403,16 +403,18 @@ class Recovery:
                 break
             sent_at = monotonic()
             granted = self._request(f"{path}/claim", {}, deadline)
-            remaining = self._remaining(granted, action, proposal, sent_at, deadline)
-            if not active.active or remaining <= 0:
+            claim_deadline = self._claim_deadline(granted, action, proposal, sent_at, deadline)
+            if claim_deadline is None or not active.active:
                 break
-            repair_deadline = min(deadline, monotonic() + remaining)
+            remaining = claim_deadline - monotonic()
+            if remaining <= 0:
+                break
             self._count("attempted")
             try:
                 value = callback(remaining)
                 if verify is not None and not verify(value):
                     raise RecoveryFailure("UNKNOWN")
-                if proposal["strategy"] == "REPAIR_HANDOFF" and monotonic() >= repair_deadline:
+                if proposal["strategy"] == "REPAIR_HANDOFF" and monotonic() >= claim_deadline:
                     raise RecoveryFailure("TIMEOUT")
             except Exception as error:
                 if failure_status(error) == "cancelled":
@@ -519,16 +521,18 @@ class Recovery:
                 break
             sent_at = monotonic()
             granted = await self._async_request(f"{path}/claim", {}, deadline)
-            remaining = self._remaining(granted, action, proposal, sent_at, deadline)
-            if not active.active or remaining <= 0:
+            claim_deadline = self._claim_deadline(granted, action, proposal, sent_at, deadline)
+            if claim_deadline is None or not active.active:
                 break
-            repair_deadline = min(deadline, monotonic() + remaining)
+            remaining = claim_deadline - monotonic()
+            if remaining <= 0:
+                break
             self._count("attempted")
             try:
                 value = await asyncio.wait_for(callback(remaining), timeout=remaining)
                 if verify is not None and not verify(value):
                     raise RecoveryFailure("UNKNOWN")
-                if proposal["strategy"] == "REPAIR_HANDOFF" and monotonic() >= repair_deadline:
+                if proposal["strategy"] == "REPAIR_HANDOFF" and monotonic() >= claim_deadline:
                     raise RecoveryFailure("TIMEOUT")
             except Exception as error:
                 if failure_status(error) == "cancelled":

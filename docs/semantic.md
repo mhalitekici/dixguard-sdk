@@ -50,15 +50,24 @@ callback I/O, checking safe reuse of inputs, and handling any local effects
 of its callbacks. A synchronous callback must honor its supplied timeout.
 The SDK discards a repair result that completes after its deadline.
 
-For checkpoint restoration, return an explicit `Checkpoint` carrying the
-contract ID and version, source and target labels, and the application-selected
-value. The SDK checks those labels and revalidates the returned value against
-the original contract. The application authenticates checkpoint provenance,
-document identity, and freshness before returning it. The SDK holds no
-checkpoint storage, arbitrary state access, or graph replay.
+For checkpoint restoration, pass the current workflow and compatible input
+or state revision as `checkpoint_provenance=CheckpointProvenance(workflow, revision)`
+to `handoff` or `handoff_async`. Return a `Checkpoint` with the original
+contract ID and version, source and target, value, and the provenance recorded
+when that checkpoint was created. If the caller omits expected provenance,
+the call performs local validation only. After a restore, the SDK checks the
+labels and provenance against the current handoff and revalidates the value
+against the original contract. A mismatch raises the original
+`SemanticFailure`. The application owns checkpoint storage and must
+authenticate the stored provenance, identify the input, and establish that it
+is still safe to reuse. The SDK keeps checkpoint values and provenance local.
 
 The platform must explicitly allow the agent, contract ID as operation,
-`SEMANTIC_CONTRACT` category and `REPAIR_HANDOFF` strategy. Only a live
+`SEMANTIC_CONTRACT` category and `REPAIR_HANDOFF` strategy. Its
+`handoff_scopes` must also name the exact consumer agent, contract ID and
+version, source, target, and repair method (`checkpoint` or `recompute`). An
+existing contract ID grant requires an explicit scope before it can authorize
+repair. Only a live
 handoff rejection can use this strategy. The SDK caps each such invocation
 at one repair, even if project policy allows more. The callback starts only
 after a claim. Its replacement passes the same contract before the SDK
@@ -69,6 +78,7 @@ A version change alone produces an informational trace.
 
 Set `DIXGUARD_API_KEY` and `DIXGUARD_BASE_URL` as usual and use a separately
 scoped recovery credential for the instrumented consumer. Phase 6 servers
-negotiate `semantic_v1` and `handoff_repair_v1`. With an older backend,
-contracts still run locally. Unsupported evidence and repair requests are
-omitted from the wire.
+negotiate `semantic_v1` for evidence and `handoff_scope_v1` for scoped
+repair. Older backends still support local contract checks. If the platform
+supports semantic telemetry alone, observations can still be sent. Phase 5
+infrastructure recovery uses its existing independent capability.

@@ -33,7 +33,7 @@ built wheel.
 
 ```bash
 python -m pip install .
-python -m pip install dist/candidate/dixguard-0.6.0.dev1-py3-none-any.whl
+python -m pip install dist/candidate/dixguard-0.6.0.dev2-py3-none-any.whl
 ```
 
 `pip install dixguard` currently installs legacy SDK 0.1.1. Install the local
