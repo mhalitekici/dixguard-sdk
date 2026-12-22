@@ -285,6 +285,20 @@ class Recovery:
         if not confirmed:
             self._count("unconfirmed")
 
+    def _outcome(self, path: str, status: str, evidence: str, deadline: float) -> bool:
+        report: dict[str, object] = {"status": status, "verification": evidence}
+        return (
+            self._request(path, report, deadline) is not None
+            or self._request(path, report, deadline) is not None
+        )
+
+    async def _outcome_async(self, path: str, status: str, evidence: str, deadline: float) -> bool:
+        report: dict[str, object] = {"status": status, "verification": evidence}
+        return (
+            await self._async_request(path, report, deadline) is not None
+            or await self._async_request(path, report, deadline) is not None
+        )
+
     @staticmethod
     def _after_decision(
         proposal: dict[str, Any], reply: dict[str, Any] | None
@@ -299,11 +313,16 @@ class Recovery:
         self, active: ActiveExecution, path: str, proposal: dict[str, Any], deadline: float
     ) -> tuple[dict[str, Any] | None, float]:
         interval = 0.1
+        missing_reply = False
         while self._approval_wait and active.active and monotonic() + interval < deadline:
             if self._disabled.wait(interval) or not active.active:
                 break
             sent_at = monotonic()
             reply = self._request(f"{path}/approval-status", {}, deadline)
+            if reply is None and not missing_reply:
+                missing_reply = True
+                continue
+            missing_reply = False
             decided = self._after_decision(proposal, reply)
             if decided is None:
                 break
@@ -318,12 +337,17 @@ class Recovery:
         self, active: ActiveExecution, path: str, proposal: dict[str, Any], deadline: float
     ) -> tuple[dict[str, Any] | None, float]:
         interval = 0.1
+        missing_reply = False
         while self._approval_wait and active.active and monotonic() + interval < deadline:
             await asyncio.sleep(interval)
             if self._disabled.is_set() or not active.active:
                 break
             sent_at = monotonic()
             reply = await self._async_request(f"{path}/approval-status", {}, deadline)
+            if reply is None and not missing_reply:
+                missing_reply = True
+                continue
+            missing_reply = False
             decided = self._after_decision(proposal, reply)
             if decided is None:
                 break
@@ -418,32 +442,22 @@ class Recovery:
                     raise RecoveryFailure("TIMEOUT")
             except Exception as error:
                 if failure_status(error) == "cancelled":
-                    self._request(
-                        f"{path}/outcome",
-                        {"status": "CANCELLED", "verification": "cancelled"},
-                        deadline,
-                    )
+                    self._outcome(f"{path}/outcome", "CANCELLED", "cancelled", deadline)
                     raise
                 failure = error
                 status, evidence = "FAILED", "callback_failed"
             except BaseException:
-                confirmed = self._request(
-                    f"{path}/outcome",
-                    {"status": "CANCELLED", "verification": "cancelled"},
-                    deadline,
-                )
-                self._report("CANCELLED", confirmed is not None)
+                confirmed = self._outcome(f"{path}/outcome", "CANCELLED", "cancelled", deadline)
+                self._report("CANCELLED", confirmed)
                 raise
             else:
                 status = "SUCCEEDED"
                 evidence = "successful_return" if verify is None else "validated_result"
-            confirmed = self._request(
-                f"{path}/outcome", {"status": status, "verification": evidence}, deadline
-            )
-            self._report(status, confirmed is not None)
+            confirmed = self._outcome(f"{path}/outcome", status, evidence, deadline)
+            self._report(status, confirmed)
             if status == "SUCCEEDED":
                 return value
-            if confirmed is None:
+            if not confirmed:
                 break
         raise original
 
@@ -536,31 +550,23 @@ class Recovery:
                     raise RecoveryFailure("TIMEOUT")
             except Exception as error:
                 if failure_status(error) == "cancelled":
-                    await self._async_request(
-                        f"{path}/outcome",
-                        {"status": "CANCELLED", "verification": "cancelled"},
-                        deadline,
-                    )
+                    await self._outcome_async(f"{path}/outcome", "CANCELLED", "cancelled", deadline)
                     raise
                 failure = error
                 status, evidence = "FAILED", "callback_failed"
             except asyncio.CancelledError:
-                confirmed = await self._async_request(
-                    f"{path}/outcome",
-                    {"status": "CANCELLED", "verification": "cancelled"},
-                    deadline,
+                confirmed = await self._outcome_async(
+                    f"{path}/outcome", "CANCELLED", "cancelled", deadline
                 )
-                self._report("CANCELLED", confirmed is not None)
+                self._report("CANCELLED", confirmed)
                 raise
             else:
                 status = "SUCCEEDED"
                 evidence = "successful_return" if verify is None else "validated_result"
-            confirmed = await self._async_request(
-                f"{path}/outcome", {"status": status, "verification": evidence}, deadline
-            )
-            self._report(status, confirmed is not None)
+            confirmed = await self._outcome_async(f"{path}/outcome", status, evidence, deadline)
+            self._report(status, confirmed)
             if status == "SUCCEEDED":
                 return value
-            if confirmed is None:
+            if not confirmed:
                 break
         raise original

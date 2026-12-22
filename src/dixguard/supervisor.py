@@ -110,6 +110,7 @@ class Supervisor:
                         "recovery_approval_v1",
                         "semantic_v1",
                         "handoff_scope_v1",
+                        "delivery_counters_v1",
                     )
                     if name in offered
                 )
@@ -146,6 +147,9 @@ class Supervisor:
                     version("dixguard"),
                     app_version,
                     environment,
+                    delivery=telemetry.stats
+                    if "delivery_counters_v1" in self._capabilities
+                    else None,
                 )
         except BaseException:
             if telemetry is not None:

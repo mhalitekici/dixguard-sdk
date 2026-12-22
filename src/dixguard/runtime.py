@@ -1,10 +1,12 @@
 """Runtime identity and an independent, bounded heartbeat worker."""
 
 import platform
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Condition, Thread
 
 from .client import Client, DeliveryError
+from .models import TelemetryStats
 
 
 @dataclass(frozen=True)
@@ -25,8 +27,10 @@ class Heartbeats:
         sdk_version: str,
         app_version: str | None,
         environment: str | None,
+        delivery: Callable[[], TelemetryStats] | None = None,
     ) -> None:
         self._client = client
+        self._delivery = delivery
         self._interval = interval
         self._metadata = {
             "protocol_version": 2,
@@ -65,8 +69,16 @@ class Heartbeats:
         return not self._worker.is_alive()
 
     def _send(self, ids: list[str], stopped: bool) -> None:
+        packet = {**self._metadata, "agent_ids": ids, "stopped": stopped}
+        if self._delivery is not None:
+            stats = self._delivery()
+            packet["delivery"] = {
+                "dropped": min(10**12, stats.dropped),
+                "undelivered": min(10**12, stats.undelivered),
+                "pending": min(10**12, stats.pending),
+            }
         try:
-            self._client.heartbeat({**self._metadata, "agent_ids": ids, "stopped": stopped})
+            self._client.heartbeat(packet)
         except DeliveryError as error:
             with self._condition:
                 self._stats = HeartbeatStats(

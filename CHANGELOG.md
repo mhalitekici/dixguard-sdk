@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0.dev1 (unpublished Phase 7 candidate)
+
+- Retry one missing live approval response and one unacknowledged outcome
+  report within the original monotonic budget. A claim is still single-use
+  and the SDK never retries a claim with an uncertain response.
+- Send cumulative drop and delivery-failure counters plus outstanding
+  queue depth to a compatible platform with runtime heartbeats.
+
 ## 0.6.0.dev2 (unpublished Phase 6 candidate)
 
 - Require exact platform handoff authorization for the agent, contract version,

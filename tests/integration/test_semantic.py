@@ -44,6 +44,53 @@ class SemanticControl(Control):
         return reply
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_repair_recovers_from_one_lost_poll_and_outcome_without_replaying_callback(
+    asynchronous: bool,
+) -> None:
+    class InterruptedControl(SemanticControl):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/approval-status") and not self.polls:
+                self.polls += 1
+                raise httpx.ReadTimeout("fixture poll interrupted")
+            if request.url.path.endswith("/outcome") and not self.outcomes:
+                super().__call__(request)
+                raise httpx.ReadTimeout("fixture outcome acknowledgement interrupted")
+            return super().__call__(request)
+
+    control = InterruptedControl()
+    control.decisions = ["APPROVED"]
+    calls = 0
+
+    def recompute(_: float) -> dict[str, list[str]]:
+        nonlocal calls
+        calls += 1
+        return {"entities": ["verified"]}
+
+    async def arecompute(timeout: float) -> dict[str, list[str]]:
+        return recompute(timeout)
+
+    with control.supervisor() as sdk:
+        monitor = SemanticMonitor(sdk)
+        if asynchronous:
+
+            @sdk.agent
+            async def arun() -> dict[str, list[str]]:
+                return await monitor.handoff_async(ROUTE, {}, recompute=arecompute, retry_safe=True)
+
+            assert asyncio.run(arun()) == {"entities": ["verified"]}
+        else:
+
+            @sdk.agent
+            def run() -> dict[str, list[str]]:
+                return monitor.handoff(ROUTE, {}, recompute=recompute, retry_safe=True)
+
+            assert run() == {"entities": ["verified"]}
+        assert sdk.recovery_stats.unconfirmed == 0
+    assert calls == control.claims == 1
+    assert control.outcomes == [{"status": "SUCCEEDED", "verification": "validated_result"}] * 2
+
+
 @pytest.mark.parametrize(
     "case", ["valid", "invalid", "checkpoint", "stale", "foreign", "unsafe", "legacy", "lost_claim"]
 )

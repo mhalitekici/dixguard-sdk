@@ -22,6 +22,8 @@ class Backend:
         self.agent_id = str(uuid4())
         self.legacy = False
         self.diagnostics = False
+        self.delivery = False
+        self.event_status = 204
         self.span_limit = 100
 
     def request(self, request: httpx.Request) -> httpx.Response:
@@ -41,6 +43,8 @@ class Backend:
                 )
             if self.diagnostics and request.headers.get("x-dixguard-diagnostics") == "1":
                 result["capabilities"].append("failure_details")
+            if self.delivery and request.headers.get("x-dixguard-delivery") == "1":
+                result["capabilities"].append("delivery_counters_v1")
             return httpx.Response(200, json=result)
         if path == "/v1/agents":
             return httpx.Response(200, json={"agent_id": self.agent_id})
@@ -56,6 +60,8 @@ class Backend:
                 self.agent_heartbeat.set()
         if path == "/v2/spans" and len(body["spans"]) > self.span_limit:
             return httpx.Response(413)
+        if path == "/v1/events":
+            return httpx.Response(self.event_status)
         return httpx.Response(204)
 
     def supervisor(self, interval: float | None = 1) -> Supervisor:
@@ -93,6 +99,27 @@ def test_revoked_heartbeats_do_not_confirm_shutdown() -> None:
     assert sdk.close(3)
     stats = sdk.heartbeat_stats
     assert stats and stats.last_http_status == 401 and not stats.stop_acknowledged
+
+
+@pytest.mark.parametrize("negotiated", [False, True])
+def test_delivery_counters_are_reported_only_to_compatible_platforms(negotiated: bool) -> None:
+    backend = Backend()
+    backend.delivery = negotiated
+    backend.event_status = 400
+    with backend.supervisor() as sdk:
+        sdk.agent(lambda: None, name="worker")()
+        assert sdk.flush(3)
+        assert sdk.telemetry_stats.undelivered > 0
+    final = [body for path, body in backend.captured if path == "/v2/heartbeats"][-1]
+    assert final["stopped"]
+    if negotiated:
+        assert final["delivery"] == {
+            "dropped": 0,
+            "undelivered": sdk.telemetry_stats.undelivered,
+            "pending": 0,
+        }
+    else:
+        assert "delivery" not in final
 
 
 @pytest.mark.parametrize("interval", [0.0, float("nan"), 3.0])

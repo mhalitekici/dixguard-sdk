@@ -86,6 +86,7 @@ class Client:
                 "X-DixGuard-Diagnostics": "1",
                 "X-DixGuard-Semantic": "1",
                 "X-DixGuard-Handoff-Scope": "1",
+                "X-DixGuard-Delivery": "1",
             }
             if recovery:
                 headers["X-DixGuard-Recovery"] = "1"
