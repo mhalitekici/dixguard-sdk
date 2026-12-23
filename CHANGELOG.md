@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1.dev1 (unpublished Phase 8.1 candidate)
+
+- Expose opt-in local queue diagnostics for peak occupancy, admissions,
+  and capacity drops by fixed telemetry kind.
+
 ## 0.8.0.dev2 (unpublished Phase 8 evaluation candidate)
 
 - Preserve caller cancellation when an async recovery response or callback

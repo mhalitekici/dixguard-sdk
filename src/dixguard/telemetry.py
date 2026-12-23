@@ -2,26 +2,45 @@
 
 import math
 import random
-from collections import deque
+from collections import Counter, deque
 from threading import TIMEOUT_MAX, Condition, Thread
 from time import monotonic, sleep
 
 from .client import Client, DeliveryError
 from .config import Config
-from .models import Event, TelemetryDeliveryStats, TelemetryStats
+from .models import Event, TelemetryDeliveryStats, TelemetryQueueDiagnostics, TelemetryStats
 from .tracing import SpanEvent
 
 Item = Event | SpanEvent
+_EVENT_KINDS = frozenset(
+    {
+        "agent.registered",
+        "execution.started",
+        "execution.completed",
+        "execution.failed",
+        "execution.cancelled",
+    }
+)
+
+
+def _item_kind(item: Item) -> str:
+    if isinstance(item, SpanEvent):
+        return "span"
+    return item.type if item.type in _EVENT_KINDS else "other"
 
 
 class Telemetry:
-    def __init__(self, client: Client, config: Config) -> None:
+    def __init__(self, client: Client, config: Config, *, queue_diagnostics: bool = False) -> None:
         self._client = client
         self._config = config
         self._condition = Condition()
         self._queue: deque[tuple[float, Item]] = deque()
         self._accepted = self._delivered = self._undelivered = self._dropped = 0
         self._unknown = self._reconciled = self._overflow = 0
+        self._track_queue = queue_diagnostics
+        self._accepted_by_kind: Counter[str] = Counter()
+        self._overflow_by_kind: Counter[str] = Counter()
+        self._peak_pending = 0
         self._flush_through = 0
         self._closing = False
         self._worker = Thread(target=self._run, name="dixguard-telemetry", daemon=True)
@@ -36,12 +55,18 @@ class Telemetry:
             if self._closing:
                 self._dropped += 1
                 return
-            if self._accepted - self._settled >= self._config.queue_capacity:
+            pending = self._accepted - self._settled
+            if pending >= self._config.queue_capacity:
                 self._overflow += 1
                 self._dropped += 1
+                if self._track_queue:
+                    self._overflow_by_kind[_item_kind(event)] += 1
                 return
             self._queue.append((monotonic(), event))
             self._accepted += 1
+            if self._track_queue:
+                self._accepted_by_kind[_item_kind(event)] += 1
+                self._peak_pending = max(self._peak_pending, pending + 1)
             self._condition.notify_all()
 
     @property
@@ -62,6 +87,17 @@ class Telemetry:
         with self._condition:
             return TelemetryDeliveryStats(
                 self._undelivered - self._unknown, self._unknown, self._reconciled, self._overflow
+            )
+
+    def queue_diagnostics(self) -> TelemetryQueueDiagnostics | None:
+        with self._condition:
+            if not self._track_queue:
+                return None
+            return TelemetryQueueDiagnostics(
+                self._config.queue_capacity,
+                self._peak_pending,
+                dict(self._accepted_by_kind),
+                dict(self._overflow_by_kind),
             )
 
     def flush(self, timeout: float) -> bool:

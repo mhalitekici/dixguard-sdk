@@ -10,7 +10,7 @@ from .exceptions import (
     RegistrationError,
     SupervisorClosedError,
 )
-from .models import JSONValue, TelemetryDeliveryStats, TelemetryStats
+from .models import JSONValue, TelemetryDeliveryStats, TelemetryQueueDiagnostics, TelemetryStats
 from .recovery import Fallback, RecoveryFailure, RecoveryOptions, RecoveryStats
 from .runtime import HeartbeatStats
 from .semantic import Checkpoint, CheckpointProvenance, Contract, Handoff, SemanticMonitor
@@ -41,5 +41,6 @@ __all__ = [
     "Supervisor",
     "SupervisorClosedError",
     "TelemetryDeliveryStats",
+    "TelemetryQueueDiagnostics",
     "TelemetryStats",
 ]

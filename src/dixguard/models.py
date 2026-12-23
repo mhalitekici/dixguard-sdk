@@ -117,6 +117,16 @@ class TelemetryDeliveryStats:
 
 
 @dataclass(frozen=True)
+class TelemetryQueueDiagnostics:
+    """Local, bounded counts of queue admission and overflow by telemetry kind."""
+
+    capacity: int
+    peak_pending: int
+    accepted: dict[str, int]
+    overflow: dict[str, int]
+
+
+@dataclass(frozen=True)
 class TelemetryStats:
     """Cumulative delivery counters and the current outstanding event count."""
 

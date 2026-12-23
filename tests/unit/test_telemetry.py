@@ -91,7 +91,14 @@ def test_bounded_queue_counts_inflight_and_close_timeout_drains_later(backend: M
             assert release.wait(5)
         return backend.handle(request)
 
-    sdk = Supervisor(key, URL, queue_capacity=2, batch_size=1, transport=BlockingTransport(handle))
+    sdk = Supervisor(
+        key,
+        URL,
+        queue_capacity=2,
+        batch_size=1,
+        transport=BlockingTransport(handle),
+        queue_diagnostics=True,
+    )
     try:
         wrapped = sdk.agent(lambda: "normal return", name="busy")
         assert sending.wait(3)
@@ -103,11 +110,17 @@ def test_bounded_queue_counts_inflight_and_close_timeout_drains_later(backend: M
         assert wrapped() == "normal return"
         assert sdk.telemetry_stats == TelemetryStats(2, 0, 3, 0, 2)
         assert sdk.telemetry_delivery_stats.overflow == 1
+        diagnostics = sdk.telemetry_queue_diagnostics
+        assert diagnostics is not None
+        assert diagnostics.capacity == diagnostics.peak_pending == 2
+        assert diagnostics.accepted == {"agent.registered": 1, "execution.started": 1}
+        assert diagnostics.overflow == {"execution.completed": 1}
     finally:
         release.set()
         assert sdk.close(3)
     assert closed.is_set()
     assert sdk.telemetry_stats == TelemetryStats(2, 2, 3, 0, 0)
+    assert sdk.telemetry_queue_diagnostics == diagnostics
 
 
 def test_terminal_rejection_keeps_an_earlier_lost_commit_ack_unconfirmed(

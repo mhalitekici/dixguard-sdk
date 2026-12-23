@@ -19,7 +19,14 @@ from .config import Config
 from .exceptions import ConfigurationError, RegistrationError, SupervisorClosedError
 from .execution import ExecutionContext
 from .instrumentation import Instrumentation
-from .models import AgentSpec, JSONValue, TelemetryDeliveryStats, TelemetryStats, timestamp
+from .models import (
+    AgentSpec,
+    JSONValue,
+    TelemetryDeliveryStats,
+    TelemetryQueueDiagnostics,
+    TelemetryStats,
+    timestamp,
+)
 from .recovery import Fallback, Recovery, RecoveryOptions, RecoveryStats
 from .registry import Registry
 from .runtime import Heartbeats, HeartbeatStats
@@ -55,6 +62,7 @@ class Supervisor:
         app_version: str | None = None,
         environment: str | None = None,
         recovery_key: str | None = None,
+        queue_diagnostics: bool = False,
     ) -> None:
         config = Config.resolve(
             api_key,
@@ -136,7 +144,7 @@ class Supervisor:
                 heartbeat_client = Client(
                     replace(config, timeout=min(config.timeout, 2.0)), shared_transport
                 )
-            telemetry = Telemetry(self._client, config)
+            telemetry = Telemetry(self._client, config, queue_diagnostics=queue_diagnostics)
             self._heartbeat = None
             if heartbeat_client is not None and heartbeat_interval is not None:
                 self._heartbeat = Heartbeats(
@@ -360,6 +368,11 @@ class Supervisor:
     def telemetry_delivery_stats(self) -> TelemetryDeliveryStats:
         """Return local results classified by the available delivery evidence."""
         return self._telemetry.delivery_stats()
+
+    @property
+    def telemetry_queue_diagnostics(self) -> TelemetryQueueDiagnostics | None:
+        """Return local queue diagnostics when explicitly enabled."""
+        return self._telemetry.queue_diagnostics()
 
     def flush(self, timeout: float | None = None) -> bool:
         """Return whether events accepted so far settled before the deadline."""
