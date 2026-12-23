@@ -19,7 +19,7 @@ from .config import Config
 from .exceptions import ConfigurationError, RegistrationError, SupervisorClosedError
 from .execution import ExecutionContext
 from .instrumentation import Instrumentation
-from .models import AgentSpec, JSONValue, TelemetryStats, timestamp
+from .models import AgentSpec, JSONValue, TelemetryDeliveryStats, TelemetryStats, timestamp
 from .recovery import Fallback, Recovery, RecoveryOptions, RecoveryStats
 from .registry import Registry
 from .runtime import Heartbeats, HeartbeatStats
@@ -47,8 +47,8 @@ class Supervisor:
         queue_capacity: int = 1024,
         batch_size: int = 32,
         flush_interval: float = 0.5,
-        max_attempts: int = 3,
-        retry_backoff: float = 0.1,
+        max_attempts: int = 4,
+        retry_backoff: float = 0.75,
         shutdown_timeout: float = 5.0,
         transport: httpx.BaseTransport | None = None,
         heartbeat_interval: float | None = 15.0,
@@ -355,6 +355,11 @@ class Supervisor:
     def telemetry_stats(self) -> TelemetryStats:
         """Return a thread-safe snapshot of delivery and event loss counters."""
         return self._telemetry.stats()
+
+    @property
+    def telemetry_delivery_stats(self) -> TelemetryDeliveryStats:
+        """Return local results classified by the available delivery evidence."""
+        return self._telemetry.delivery_stats()
 
     def flush(self, timeout: float | None = None) -> bool:
         """Return whether events accepted so far settled before the deadline."""

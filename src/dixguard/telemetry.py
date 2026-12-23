@@ -8,7 +8,7 @@ from time import monotonic, sleep
 
 from .client import Client, DeliveryError
 from .config import Config
-from .models import Event, TelemetryStats
+from .models import Event, TelemetryDeliveryStats, TelemetryStats
 from .tracing import SpanEvent
 
 Item = Event | SpanEvent
@@ -21,6 +21,7 @@ class Telemetry:
         self._condition = Condition()
         self._queue: deque[tuple[float, Item]] = deque()
         self._accepted = self._delivered = self._undelivered = self._dropped = 0
+        self._unknown = self._reconciled = self._overflow = 0
         self._flush_through = 0
         self._closing = False
         self._worker = Thread(target=self._run, name="dixguard-telemetry", daemon=True)
@@ -32,7 +33,11 @@ class Telemetry:
 
     def emit(self, event: Item) -> None:
         with self._condition:
-            if self._closing or self._accepted - self._settled >= self._config.queue_capacity:
+            if self._closing:
+                self._dropped += 1
+                return
+            if self._accepted - self._settled >= self._config.queue_capacity:
+                self._overflow += 1
                 self._dropped += 1
                 return
             self._queue.append((monotonic(), event))
@@ -51,6 +56,12 @@ class Telemetry:
                 self._dropped,
                 self._undelivered,
                 self._accepted - self._settled,
+            )
+
+    def delivery_stats(self) -> TelemetryDeliveryStats:
+        with self._condition:
+            return TelemetryDeliveryStats(
+                self._undelivered - self._unknown, self._unknown, self._reconciled, self._overflow
             )
 
     def flush(self, timeout: float) -> bool:
@@ -96,33 +107,42 @@ class Telemetry:
     def _run(self) -> None:
         try:
             while batch := self._next_batch():
-                delivered = self._deliver(batch)
+                delivered, unknown, reconciled = self._deliver(batch)
                 with self._condition:
                     self._delivered += delivered
                     self._undelivered += len(batch) - delivered
+                    self._unknown += unknown
+                    self._reconciled += reconciled
                     self._condition.notify_all()
         finally:
             self._client.close()
 
-    def _deliver(self, batch: list[Item]) -> int:
+    def _deliver(
+        self, batch: list[Item], *, unknown: bool = False, retried: bool = False
+    ) -> tuple[int, int, int]:
+        # Return acknowledged, unconfirmed, and acknowledged-after-retry item counts.
         delay = min(self._config.retry_backoff, 5.0)
         for attempt in range(1, self._config.max_attempts + 1):
             try:
                 self._client.send(batch)
             except DeliveryError as error:
+                unknown |= error.possibly_committed
                 if error.status == 413 and len(batch) > 1:
                     middle = len(batch) // 2
-                    return self._deliver(batch[:middle]) + self._deliver(batch[middle:])
+                    left = self._deliver(batch[:middle], unknown=unknown, retried=retried)
+                    right = self._deliver(batch[middle:], unknown=unknown, retried=retried)
+                    return left[0] + right[0], left[1] + right[1], left[2] + right[2]
                 if not error.retryable or attempt == self._config.max_attempts:
-                    return 0
+                    return 0, len(batch) if unknown else 0, 0
             except Exception:
                 # An injected transport or a serialization error must not stop the queue.
-                return 0
+                return 0, len(batch), 0
             else:
-                return len(batch)
-            sleep(random.uniform(0, delay))
+                return len(batch), 0, len(batch) if retried else 0
+            retried = True
+            sleep(random.uniform(delay / 2, delay))
             delay = min(delay * 2, 5.0)
-        return 0
+        return 0, len(batch) if unknown else 0, 0
 
 
 def wait_timeout(value: float | None, default: float) -> float:

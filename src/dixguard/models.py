@@ -107,6 +107,16 @@ def timestamp() -> str:
 
 
 @dataclass(frozen=True)
+class TelemetryDeliveryStats:
+    """Local observations about telemetry delivery, with no payload or record IDs."""
+
+    confirmed_failed: int = 0
+    unconfirmed: int = 0
+    acknowledged_after_retry: int = 0
+    overflow: int = 0
+
+
+@dataclass(frozen=True)
 class TelemetryStats:
     """Cumulative delivery counters and the current outstanding event count."""
 

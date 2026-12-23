@@ -13,7 +13,7 @@ and application-owned checkpoint verification.
 | `openai` | `openai>=1.109.1,<2` | 1.109.1 |
 
 ```powershell
-python -m pip install "dixguard[langchain,langgraph,openai] @ file:///absolute/path/dixguard-0.7.0.dev1-py3-none-any.whl"
+python -m pip install "dixguard[langchain,langgraph,openai] @ file:///absolute/path/dixguard-0.7.1.dev1-py3-none-any.whl"
 ```
 
 The platform issues the normal project telemetry key and, separately, an

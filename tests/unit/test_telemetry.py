@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 import pytest
 
-from dixguard import Supervisor, TelemetryStats
+from dixguard import Supervisor, TelemetryDeliveryStats, TelemetryStats
 
 from ..fixtures.backend import MockBackend
 
@@ -29,12 +29,13 @@ def test_deduplicates_after_backend_commits_but_response_is_lost(backend: MockBa
         assert wrapped() == 42
         assert sdk.flush()
         assert sdk.telemetry_stats == TelemetryStats(3, 3, 0, 0, 0)
+        assert sdk.telemetry_delivery_stats == TelemetryDeliveryStats(acknowledged_after_retry=3)
         assert len(backend.events[sdk.project_id]) == 3
     assert len(attempts) == 2
     assert attempts[0] == attempts[1]
 
 
-@pytest.mark.parametrize(("failure", "count"), [("network", 3), (429, 3), (400, 1), ("bug", 1)])
+@pytest.mark.parametrize(("failure", "count"), [("network", 4), (429, 4), (400, 1), ("bug", 1)])
 def test_retry_limit_and_delivery_failure_leave_agent_exception_intact(
     backend: MockBackend, failure: str | int, count: int
 ) -> None:
@@ -65,6 +66,11 @@ def test_retry_limit_and_delivery_failure_leave_agent_exception_intact(
         assert caught.value is original
         assert sdk.flush()
         assert sdk.telemetry_stats == TelemetryStats(3, 0, 0, 3, 0)
+        assert sdk.telemetry_delivery_stats == (
+            TelemetryDeliveryStats(unconfirmed=3)
+            if failure == "bug"
+            else TelemetryDeliveryStats(confirmed_failed=3)
+        )
         assert not backend.events[sdk.project_id]
     assert attempts == count
 
@@ -95,11 +101,37 @@ def test_bounded_queue_counts_inflight_and_close_timeout_drains_later(backend: M
         assert not closed.is_set()
         assert wrapped() == "normal return"
         assert sdk.telemetry_stats == TelemetryStats(2, 0, 3, 0, 2)
+        assert sdk.telemetry_delivery_stats.overflow == 1
     finally:
         release.set()
         assert sdk.close(3)
     assert closed.is_set()
     assert sdk.telemetry_stats == TelemetryStats(2, 2, 3, 0, 0)
+
+
+def test_terminal_rejection_keeps_an_earlier_lost_commit_ack_unconfirmed(
+    backend: MockBackend,
+) -> None:
+    key = next(iter(backend.keys))
+    committed = False
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal committed
+        if request.url.path != "/v1/events":
+            return backend.handle(request)
+        if committed:
+            return httpx.Response(401)
+        response = backend.handle(request)
+        assert response.status_code == 204
+        committed = True
+        raise httpx.ReadTimeout("response lost", request=request)
+
+    with Supervisor(key, URL, retry_backoff=0.001, transport=httpx.MockTransport(handle)) as sdk:
+        assert sdk.agent(lambda: 42, name="possibly-committed")() == 42
+        assert sdk.flush()
+        assert len(backend.events[sdk.project_id]) == 3
+        assert sdk.telemetry_stats.undelivered == 3
+        assert sdk.telemetry_delivery_stats == TelemetryDeliveryStats(unconfirmed=3)
 
 
 def test_background_interval_sends_partial_batch(backend: MockBackend) -> None:

@@ -23,10 +23,13 @@ _RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
 
 
 class DeliveryError(Exception):
-    def __init__(self, retryable: bool, status: int | None = None) -> None:
+    def __init__(
+        self, retryable: bool, status: int | None = None, *, possibly_committed: bool = False
+    ) -> None:
         super().__init__("The backend did not acknowledge the telemetry batch.")
         self.retryable = retryable
         self.status = status
+        self.possibly_committed = possibly_committed
 
 
 class SharedTransport(httpx.BaseTransport):
@@ -160,19 +163,22 @@ class Client:
     def _send(
         self, path: str, data: dict[str, object], *, expected_status: int | None = None
     ) -> None:
-        status = None
         try:
             response = self._post(path, data)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise DeliveryError(True) from None
         except httpx.TransportError:
-            retryable = True
+            raise DeliveryError(True, possibly_committed=True) from None
         except httpx.RequestError:
-            retryable = False
-        else:
-            status = response.status_code
-            if response.is_success and (expected_status is None or status == expected_status):
-                return
-            retryable = status in _RETRYABLE_STATUSES
-        raise DeliveryError(retryable, status)
+            raise DeliveryError(False, possibly_committed=True) from None
+        status = response.status_code
+        if response.is_success and (expected_status is None or status == expected_status):
+            return
+        raise DeliveryError(
+            status in _RETRYABLE_STATUSES,
+            status,
+            possibly_committed=response.is_success or status == 408 or status >= 500,
+        )
 
     def _post(self, path: str, payload: dict[str, object]) -> httpx.Response:
         return self._http.post(

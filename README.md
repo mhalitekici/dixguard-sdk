@@ -33,7 +33,7 @@ built wheel.
 
 ```bash
 python -m pip install .
-python -m pip install dist/candidate/dixguard-0.7.0.dev1-py3-none-any.whl
+python -m pip install dist/candidate/dixguard-0.7.1.dev1-py3-none-any.whl
 ```
 
 `pip install dixguard` currently installs legacy SDK 0.1.1. Install the local
@@ -42,6 +42,14 @@ wheel to use heartbeat, trace and optional diagnostic features.
 The Phase 7 platform can receive drop, delivery-failure and pending queue
 counters with negotiated heartbeats. `Supervisor.telemetry_stats` remains
 available locally, including when the backend is unreachable.
+
+`Supervisor.telemetry_delivery_stats` separates failures with evidence of
+non-delivery from outcomes that lack a reliable acknowledgement. It also
+reports items acknowledged after a retry and queue overflow.
+Retries retain the original event and span identities. By default, the
+background worker gives a batch four attempts with bounded jittered waits.
+`flush()` reports whether accepted items settled within the caller's budget.
+Check the delivery counters for acknowledgements.
 
 ## Configuration
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1.dev1 (unpublished Phase 7.1 candidate)
+
+- Give background telemetry four attempts by default with bounded equal-jitter waits.
+- Expose local confirmed failures, unconfirmed outcomes, acknowledgements
+  after retry, and queue overflow through `telemetry_delivery_stats`.
+
 ## 0.7.0.dev1 (unpublished Phase 7 candidate)
 
 - Retry one missing live approval response and one unacknowledged outcome
