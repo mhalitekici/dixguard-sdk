@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0.dev1 (unpublished Phase 8 evaluation candidate)
+
+- Pin the SDK artifact used for the final comparative evaluation and local
+  demonstration. Runtime recovery and telemetry behavior match Phase 7.1.
+- Verify that a caller's shutdown timeout can expire during a transient
+  delivery failure, with the same SDK instance still able to finish draining.
+
 ## 0.7.1.dev1 (unpublished Phase 7.1 candidate)
 
 - Give background telemetry four attempts by default with bounded equal-jitter waits.

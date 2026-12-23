@@ -178,7 +178,9 @@ The [company example](examples/advanced/README.md) runs without paid services.
 - `heartbeat_stats.stop_acknowledged` records a terminal heartbeat that
   received the protocol's HTTP 204 response. A shutdown timeout leaves the
   workers to finish in the background while the process lives. Repeated calls
-  to `close()` wait for that same shutdown.
+  to `close()` wait for that same shutdown. A caller timeout can expire
+  while the worker is in network I/O or backoff. Keep the process alive
+  and call `close()` again with a fresh budget if shutdown must complete.
 
 ## Privacy
 

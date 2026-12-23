@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from dixguard import Supervisor, TelemetryDeliveryStats, TelemetryStats
+from dixguard import telemetry as telemetry_module
 
 from ..fixtures.backend import MockBackend
 
@@ -132,6 +133,41 @@ def test_terminal_rejection_keeps_an_earlier_lost_commit_ack_unconfirmed(
         assert len(backend.events[sdk.project_id]) == 3
         assert sdk.telemetry_stats.undelivered == 3
         assert sdk.telemetry_delivery_stats == TelemetryDeliveryStats(unconfirmed=3)
+
+
+def test_close_can_resume_during_transient_delivery_backoff(
+    backend: MockBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = next(iter(backend.keys))
+    sleeping, online = Event(), Event()
+    attempts: list[bytes] = []
+
+    def backoff(_: float) -> None:
+        sleeping.set()
+        assert online.wait(5)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/events":
+            attempts.append(request.content)
+            if not online.is_set():
+                raise httpx.ConnectError("fixture offline", request=request)
+        return backend.handle(request)
+
+    monkeypatch.setattr(telemetry_module, "sleep", backoff)
+    sdk = Supervisor(key, URL, flush_interval=60, transport=httpx.MockTransport(handle))
+    try:
+        assert sdk.agent(lambda: 42, name="transient-outage")() == 42
+        assert not sdk.close(0)
+        assert sleeping.wait(3)
+        assert not sdk.close(0)
+        assert sdk.telemetry_stats.pending == 3
+    finally:
+        online.set()
+        assert sdk.close(3)
+
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert sdk.telemetry_delivery_stats == TelemetryDeliveryStats(acknowledged_after_retry=3)
+    assert len(backend.events[sdk.project_id]) == 3
 
 
 def test_background_interval_sends_partial_batch(backend: MockBackend) -> None:
