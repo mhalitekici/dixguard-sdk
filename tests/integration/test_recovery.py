@@ -382,11 +382,26 @@ def test_approval_is_polled_and_only_approved_attempt_is_claimed(decision: str) 
         assert control.claims == int(decision == "APPROVED")
 
 
-def test_cancellation_during_approval_wait_never_claims() -> None:
+def test_cancellation_during_approval_wait_never_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     control = Control()
-    control.decisions = []
+    control.decisions = ["APPROVED"]
+    offload = asyncio.to_thread
 
     async def scenario() -> None:
+        task: asyncio.Task[str]
+
+        async def finish_approval(call: Callable[..., Any], path: str, *args: Any) -> Any:
+            if not path.endswith("/approval-status"):
+                return await offload(call, path, *args)
+            # Deliver the approval and caller cancellation on the same loop turn.
+            approved = call(path, *args)
+            asyncio.get_running_loop().call_soon(task.cancel)
+            return approved
+
+        monkeypatch.setattr(asyncio, "to_thread", finish_approval)
+
         async def provider(_: float) -> str:
             raise TimeoutError("original")
 
@@ -396,15 +411,40 @@ def test_cancellation_during_approval_wait_never_claims() -> None:
             async def worker() -> str:
                 return await sdk.recover_async("infer", provider, options=SAFE)
 
-            async def observe_poll() -> None:
-                while not control.polls:
-                    await asyncio.sleep(0.01)
-
             task = asyncio.create_task(worker())
-            await asyncio.wait_for(observe_poll(), timeout=2)
-            task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            assert control.claims == 0
+            assert control.polls == 1 and control.claims == 0
+            assert not control.outcomes
+
+    asyncio.run(scenario())
+
+
+def test_cancellation_racing_callback_completion_records_cancelled() -> None:
+    control = Control()
+
+    async def scenario() -> None:
+        calls = 0
+
+        async def provider(_: float) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise TimeoutError("original")
+            asyncio.get_running_loop().call_soon(task.cancel)
+            return "finished"
+
+        with control.supervisor() as sdk:
+
+            @sdk.agent
+            async def worker() -> str:
+                return await sdk.recover_async("infer", provider, options=SAFE)
+
+            task = asyncio.create_task(worker())
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert sdk.recovery_stats.cancelled == 1
+        assert calls == 2 and control.claims == 1
+        assert control.outcomes == [{"status": "CANCELLED", "verification": "cancelled"}]
 
     asyncio.run(scenario())

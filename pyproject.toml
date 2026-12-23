@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dixguard"
-version = "0.8.0.dev1"
+version = "0.8.0.dev2"
 description = "Execution monitoring for explicitly registered Python agents"
 readme = "README.md"
 requires-python = ">=3.10"

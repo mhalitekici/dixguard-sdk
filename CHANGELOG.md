@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0.dev2 (unpublished Phase 8 evaluation candidate)
+
+- Preserve caller cancellation when an async recovery response or callback
+  completion arrives on the same event-loop turn. Keep the existing timeout
+  budgets and async cancellation outcome handling.
+
 ## 0.8.0.dev1 (unpublished Phase 8 evaluation candidate)
 
 - Pin the SDK artifact used for the final comparative evaluation and local

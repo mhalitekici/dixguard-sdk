@@ -59,6 +59,27 @@ def _server_deadline(payload: dict[str, Any], field: str, sent_at: float, deadli
     return min(deadline, sent_at + min(remaining, _MAX_LEASE_SECONDS * 1000) / 1000)
 
 
+def _observe_completion(task: asyncio.Future[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+async def _within_timeout(awaitable: Awaitable[R], timeout: float) -> R:
+    # Older asyncio.wait_for implementations can consume caller cancellation
+    # when the child finishes in the same event-loop turn.
+    task = asyncio.ensure_future(awaitable)
+    task.add_done_callback(_observe_completion)
+    try:
+        done, _ = await asyncio.wait((task,), timeout=timeout)
+        if done:
+            return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait((task,))
+    raise asyncio.TimeoutError
+
+
 class RecoveryFailure(Exception):
     """Report a known provider failure without sending application data."""
 
@@ -198,7 +219,7 @@ class Recovery:
         if remaining <= 0:
             return None
         try:
-            return await asyncio.wait_for(
+            return await _within_timeout(
                 asyncio.to_thread(self._request, path, body, deadline), timeout=remaining
             )
         except asyncio.TimeoutError:
@@ -543,7 +564,7 @@ class Recovery:
                 break
             self._count("attempted")
             try:
-                value = await asyncio.wait_for(callback(remaining), timeout=remaining)
+                value = await _within_timeout(callback(remaining), timeout=remaining)
                 if verify is not None and not verify(value):
                     raise RecoveryFailure("UNKNOWN")
                 if proposal["strategy"] == "REPAIR_HANDOFF" and monotonic() >= claim_deadline:
