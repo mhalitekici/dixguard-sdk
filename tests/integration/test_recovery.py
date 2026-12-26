@@ -484,3 +484,28 @@ def test_review_opt_in_and_local_callback_cap(extended: bool) -> None:
             assert not control.invocations
     with pytest.raises(ValueError):
         RecoveryOptions(decision_seconds=180)
+
+
+def test_async_decision_window_is_independent_of_callback_cap() -> None:
+    control = Control()
+    control.extended = True
+    control.decisions = ["PENDING", "APPROVED"]
+    control.proposal_ms = 180000
+    options = RecoveryOptions(
+        retry_safe=True, max_attempts=1, budget_seconds=0.25, decision_seconds=180
+    )
+
+    async def primary(timeout: float) -> str:
+        if timeout > 1:
+            raise TimeoutError
+        assert 0 < timeout <= 0.25
+        return "verified"
+
+    with control.supervisor() as sdk:
+
+        @sdk.agent
+        async def worker() -> str:
+            return await sdk.recover_async("infer", primary, options=options)
+
+        assert asyncio.run(worker()) == "verified"
+        assert control.claims == 1 and control.polls == 2

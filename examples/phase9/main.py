@@ -25,7 +25,7 @@ def run(mode: str, seconds: int) -> str:
     repair = mode in {"automatic", "review", "timeout"}
     key = os.environ["DIXGUARD_RECOVERY_KEY"] if repair else None
     monitored = mode not in {"native", "fault"}
-    with Supervisor(recovery_key=key) if monitored else nullcontext() as sdk:
+    with Supervisor(recovery_key=key, heartbeat_interval=1) if monitored else nullcontext() as sdk:
         adapter = LangGraphAdapter(sdk) if sdk else None
 
         def parse(state: State) -> State:
