@@ -1,3 +1,5 @@
+> [Phase 9 private candidate and CLI quickstart](docs/phase-9.md). Public 0.8.1 does not include these commands.
+
 # DixGuard Python SDK
 
 DixGuard is a Python SDK for the self-hosted DixGuard platform. The SDK

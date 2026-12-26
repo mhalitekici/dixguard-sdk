@@ -1,3 +1,8 @@
+## 0.9.0.dev1 · unpublished
+
+- Add init, doctor and demo commands and a four-node LangGraph example.
+- Negotiate bounded single-attempt approval windows, retaining legacy defaults.
+
 # Changelog
 
 ## 0.8.1 (Phase 8.1 release)

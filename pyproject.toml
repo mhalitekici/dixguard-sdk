@@ -24,6 +24,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.scripts]
+dixguard = "dixguard.cli:main"
+
 [project.optional-dependencies]
 dev = ["build", "mypy", "pytest>=8", "pytest-cov", "ruff", "twine"]
 langchain = ["langchain-core>=0.3.79,<0.4"]
