@@ -115,6 +115,7 @@ class Supervisor:
                         "heartbeat",
                         "failure_details",
                         "recovery_v1",
+                        "decision_window_v1",
                         "recovery_approval_v1",
                         "semantic_v1",
                         "handoff_scope_v1",
@@ -172,6 +173,7 @@ class Supervisor:
             self._client,
             self._runtime_id,
             recovery_key if "recovery_v1" in self._capabilities else None,
+            extended="decision_window_v1" in self._capabilities,
             approval_wait="recovery_approval_v1" in self._capabilities,
         )
         self._tracer = Tracer(

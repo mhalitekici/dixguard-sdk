@@ -93,6 +93,7 @@ class Client:
             }
             if recovery:
                 headers["X-DixGuard-Recovery"] = "1"
+                headers["X-DixGuard-Decision"] = "1"
             response = self._http.get(
                 "/v1/connection",
                 headers=headers,

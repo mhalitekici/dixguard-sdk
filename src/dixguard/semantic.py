@@ -237,6 +237,7 @@ class SemanticMonitor:
         checkpoint_provenance: CheckpointProvenance | None = None,
         retry_safe: bool = False,
         budget_seconds: float = 5,
+        decision_seconds: int = 0,
     ) -> T:
         """Validate before forwarding. An authorized callback may return a replacement."""
         repair = self._repair_mode(
@@ -266,7 +267,11 @@ class SemanticMonitor:
             contract.contract.id,
             lambda _: self._handoff(contract, value, repair),
             RecoveryOptions(
-                retry_safe=True, retry=False, max_attempts=1, budget_seconds=budget_seconds
+                retry_safe=True,
+                retry=False,
+                max_attempts=1,
+                budget_seconds=budget_seconds,
+                decision_seconds=decision_seconds,
             ),
             None,
             None,
@@ -284,6 +289,7 @@ class SemanticMonitor:
         checkpoint_provenance: CheckpointProvenance | None = None,
         retry_safe: bool = False,
         budget_seconds: float = 5,
+        decision_seconds: int = 0,
     ) -> T:
         """Validate a handoff and use an optional cancellable repair callback."""
         repair = self._repair_mode(
@@ -316,7 +322,11 @@ class SemanticMonitor:
             contract.contract.id,
             primary,
             RecoveryOptions(
-                retry_safe=True, retry=False, max_attempts=1, budget_seconds=budget_seconds
+                retry_safe=True,
+                retry=False,
+                max_attempts=1,
+                budget_seconds=budget_seconds,
+                decision_seconds=decision_seconds,
             ),
             None,
             None,

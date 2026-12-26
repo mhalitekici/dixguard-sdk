@@ -56,7 +56,7 @@ def _server_deadline(payload: dict[str, Any], field: str, sent_at: float, deadli
     remaining = payload[field]
     if type(remaining) is not int or remaining <= 0:
         return sent_at
-    return min(deadline, sent_at + min(remaining, _MAX_LEASE_SECONDS * 1000) / 1000)
+    return min(deadline, sent_at + min(remaining, (_MAX_LEASE_SECONDS + 300) * 1000) / 1000)
 
 
 def _observe_completion(task: asyncio.Future[Any]) -> None:
@@ -129,8 +129,15 @@ class RecoveryOptions:
     max_attempts: int = 2
     budget_seconds: float = 5.0
     primary_timeout: float = 30.0
+    decision_seconds: int = 0
 
     def __post_init__(self) -> None:
+        if (
+            type(self.decision_seconds) is not int
+            or not 0 <= self.decision_seconds <= 300
+            or (self.decision_seconds and self.max_attempts != 1)
+        ):
+            raise ValueError("Review time is limited to 300 seconds on single attempts.")
         if type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 5:
             raise ValueError("Recovery attempts must be between 1 and 5.")
         if not 0.25 <= self.budget_seconds <= 30 or not 0.01 <= self.primary_timeout <= 115:
@@ -183,12 +190,19 @@ class _Callbacks(Generic[R]):
 
 class Recovery:
     def __init__(
-        self, client: Client, runtime_id: str, key: str | None, *, approval_wait: bool = False
+        self,
+        client: Client,
+        runtime_id: str,
+        key: str | None,
+        *,
+        approval_wait: bool = False,
+        extended: bool = False,
     ) -> None:
         self._client = client
         self._runtime_id = runtime_id
         self._key = key
         self._approval_wait = approval_wait
+        self._extended = extended
         self._disabled = Event()
         self._counts: Counter[str] = Counter()
         self._lock = Lock()
@@ -237,6 +251,7 @@ class Recovery:
             or not active.active
             or self._key is None
             or self._disabled.is_set()
+            or (options.decision_seconds and not self._extended)
             or not callbacks.callbacks
         ):
             return None
@@ -252,6 +267,7 @@ class Recovery:
             "fallback_cost_units": callbacks.fallback.cost_units if callbacks.fallback else 0,
             "max_attempts": options.max_attempts,
             "budget_ms": int(options.budget_seconds * 1000),
+            **({"decision_seconds": options.decision_seconds} if options.decision_seconds else {}),
         }
 
     def _authorized(
@@ -400,7 +416,9 @@ class Recovery:
         if opened is None or opened.get("id") != opening["id"]:
             return primary(options.primary_timeout)
         run = f"runs/{opening['id']}"
-        lease_deadline = _server_deadline(opened, "lease_ms", sent_at, sent_at + _MAX_LEASE_SECONDS)
+        lease_deadline = _server_deadline(
+            opened, "lease_ms", sent_at, sent_at + _MAX_LEASE_SECONDS + options.decision_seconds
+        )
         try:
             try:
                 return primary(options.primary_timeout)
@@ -436,7 +454,13 @@ class Recovery:
                 deadline,
             )
             path = f"{run}/attempts/{action}"
+            separate = False
             if proposal is not None and proposal.get("id") == action and options.retry_safe:
+                separate = bool(
+                    options.decision_seconds and proposal.get("status") == "PENDING_APPROVAL"
+                )
+                if separate:
+                    deadline = min(lease_deadline, sent_at + options.decision_seconds)
                 deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
                 if proposal.get("status") == "PENDING_APPROVAL":
                     proposal, deadline = self._wait_for_approval(active, path, proposal, deadline)
@@ -448,6 +472,10 @@ class Recovery:
                 break
             sent_at = monotonic()
             granted = self._request(f"{path}/claim", {}, deadline)
+            if separate:
+                if monotonic() >= deadline:
+                    break
+                deadline = min(lease_deadline, sent_at + options.budget_seconds)
             claim_deadline = self._claim_deadline(granted, action, proposal, sent_at, deadline)
             if claim_deadline is None or not active.active:
                 break
@@ -503,7 +531,9 @@ class Recovery:
         if opened is None or opened.get("id") != opening["id"]:
             return await primary(options.primary_timeout)
         run = f"runs/{opening['id']}"
-        lease_deadline = _server_deadline(opened, "lease_ms", sent_at, sent_at + _MAX_LEASE_SECONDS)
+        lease_deadline = _server_deadline(
+            opened, "lease_ms", sent_at, sent_at + _MAX_LEASE_SECONDS + options.decision_seconds
+        )
         try:
             try:
                 return await primary(options.primary_timeout)
@@ -539,7 +569,13 @@ class Recovery:
                 deadline,
             )
             path = f"{run}/attempts/{action}"
+            separate = False
             if proposal is not None and proposal.get("id") == action and options.retry_safe:
+                separate = bool(
+                    options.decision_seconds and proposal.get("status") == "PENDING_APPROVAL"
+                )
+                if separate:
+                    deadline = min(lease_deadline, sent_at + options.decision_seconds)
                 deadline = _server_deadline(proposal, "remaining_ms", sent_at, deadline)
                 if proposal.get("status") == "PENDING_APPROVAL":
                     proposal, deadline = await self._wait_for_approval_async(
@@ -556,6 +592,10 @@ class Recovery:
                 break
             sent_at = monotonic()
             granted = await self._async_request(f"{path}/claim", {}, deadline)
+            if separate:
+                if monotonic() >= deadline:
+                    break
+                deadline = min(lease_deadline, sent_at + options.budget_seconds)
             claim_deadline = self._claim_deadline(granted, action, proposal, sent_at, deadline)
             if claim_deadline is None or not active.active:
                 break

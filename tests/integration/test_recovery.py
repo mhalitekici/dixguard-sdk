@@ -13,6 +13,7 @@ SAFE = RecoveryOptions(retry_safe=True)
 
 class Control:
     def __init__(self) -> None:
+        self.extended = False
         self.offered = True
         self.strategy = "RETRY_WITH_BACKOFF"
         self.provider: str | None = None
@@ -43,6 +44,8 @@ class Control:
             )
             if capabilities and self.decisions is not None:
                 capabilities.append("recovery_approval_v1")
+                if self.extended and request.headers.get("X-DixGuard-Decision") == "1":
+                    capabilities.append("decision_window_v1")
             return httpx.Response(
                 200,
                 json={
@@ -448,3 +451,36 @@ def test_cancellation_racing_callback_completion_records_cancelled() -> None:
         assert control.outcomes == [{"status": "CANCELLED", "verification": "cancelled"}]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("extended", [True, False])
+def test_review_opt_in_and_local_callback_cap(extended: bool) -> None:
+    control = Control()
+    control.extended = extended
+    control.decisions = ["APPROVED"]
+    control.proposal_ms = 180000
+    options = RecoveryOptions(
+        retry_safe=True, max_attempts=1, budget_seconds=0.25, decision_seconds=180
+    )
+
+    def primary(timeout: float) -> str:
+        if timeout > 1:
+            raise TimeoutError
+        assert 0 < timeout <= 0.25
+        return "ok"
+
+    with control.supervisor() as sdk:
+
+        @sdk.agent
+        def worker() -> str:
+            return sdk.recover("infer", primary, options=options)
+
+        if extended:
+            assert worker() == "ok"
+            assert control.invocations[0]["decision_seconds"] == 180
+        else:
+            with pytest.raises(TimeoutError):
+                worker()
+            assert not control.invocations
+    with pytest.raises(ValueError):
+        RecoveryOptions(decision_seconds=180)
