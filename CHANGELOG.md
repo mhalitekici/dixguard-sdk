@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.8.1.dev1 (unpublished Phase 8.1 candidate)
+## 0.8.1 (Phase 8.1 release)
+
+- Make the verified Phase 8.1 SDK available through the normal PyPI install
+  command. Runtime behavior is identical to 0.8.1.dev1.
+- Retain the documented alpha maturity and operational limitations.
+
+## 0.8.1.dev1 (published Phase 8.1 candidate)
 
 - Expose opt-in local queue diagnostics for peak occupancy, admissions,
   and capacity drops by fixed telemetry kind.

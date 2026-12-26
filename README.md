@@ -28,16 +28,16 @@ after claiming a live authorized action.
 
 ## Installation
 
-Requires Python 3.10 or later. Install from this repository or from a locally
-built wheel.
+Requires Python 3.10 or later. Install the SDK from PyPI.
 
 ```bash
-python -m pip install .
-python -m pip install dist/candidate/dixguard-0.7.1.dev1-py3-none-any.whl
+python -m pip install dixguard
 ```
 
-`pip install dixguard` currently installs legacy SDK 0.1.1. Install the local
-wheel to use heartbeat, trace and optional diagnostic features.
+For the Phase 8.1 release, pin `dixguard==0.8.1` for reproducibility. The
+optional LangChain and LangGraph extras can be installed with
+`python -m pip install "dixguard[langchain,langgraph]==0.8.1"`.
+The SDK requires a compatible, reachable DixGuard backend.
 
 The Phase 7 platform can receive drop, delivery-failure and pending queue
 counters with negotiated heartbeats. `Supervisor.telemetry_stats` remains
