@@ -1,5 +1,29 @@
 # DixGuard Python SDK
 
+DixGuard is a Python SDK for monitoring AI-agent workflows, tracing execution,
+and validating agent handoffs.
+
+## Latest published release: 0.8.1
+
+**[PyPI package](https://pypi.org/project/dixguard/0.8.1/) · [Release documentation and source](https://github.com/mhalitekici/dixguard-sdk/blob/455ee4540260bf5998b998f9ace1ebfc073460e8/README.md)**
+
+```bash
+python -m pip install dixguard==0.8.1
+```
+
+The published SDK supports sync and async Python callables, replica heartbeats,
+distributed traces, application-defined semantic contracts, and optional
+policy-authorized recovery callbacks. Python 3.10+ and a compatible, reachable
+DixGuard backend are required. The SDK alone does not provide the backend or
+dashboard.
+
+> [!NOTE]
+> The `main` branch contains the earlier 0.1.1 SDK baseline. The sections
+> below document that source snapshot, not the current published package.
+> For 0.8.1 usage and configuration, follow the release documentation above.
+
+## Legacy SDK baseline (0.1.1)
+
 DixGuard is an early-stage Python SDK for a planned AI agent monitoring and
 self-healing platform. The SDK registers explicitly selected Python callables
 with an authenticated API and reports execution timings, completion,
@@ -10,7 +34,7 @@ callable objects. The examples and integration tests use a test-only mock
 backend. The production service, dashboard, and self-healing capabilities
 are planned.
 
-## Current limitations
+## Limitations of the 0.1.1 baseline
 
 - **Startup requires a reachable backend.** `Supervisor()` validates the
   connection synchronously and raises `ConnectionValidationError` on a
@@ -25,7 +49,7 @@ are planned.
   result can still be incorrect. The SDK does not evaluate results or detect
   semantic anomalies.
 
-## Installation
+## Installation from main (0.1.1)
 
 Requires Python 3.10 or later. Install from this repository or from a locally
 built wheel.
@@ -34,9 +58,6 @@ built wheel.
 python -m pip install .
 python -m pip install dist/dixguard-0.1.1-py3-none-any.whl
 ```
-
-Once the distribution is published on PyPI, the installation command will be
-`pip install dixguard`.
 
 ## Configuration
 
